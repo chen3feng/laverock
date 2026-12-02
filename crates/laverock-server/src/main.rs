@@ -21,6 +21,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audiobooks;
+mod booktext;
 mod captures;
 mod dubbing;
 mod export;
@@ -40,6 +41,7 @@ mod settings;
 mod subtitles;
 mod system;
 mod tools;
+mod zipstore;
 
 pub(crate) use routes::AppState;
 

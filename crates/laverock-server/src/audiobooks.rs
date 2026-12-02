@@ -3,16 +3,17 @@
 //!
 //! Layout (one directory per book):
 //!   <data_dir>/audiobooks/<id>/book.json
-//!   <data_dir>/audiobooks/<id>/segments/<segment>.wav
-//!   <data_dir>/audiobooks/<id>/exports/book.wav | book.mp3
+//!   <data_dir>/audiobooks/<id>/segments/<segment>.mp3
+//!   <data_dir>/audiobooks/<id>/exports/book.wav | book.mp3 | book.m4b
 //!
 //! The model is deliberately independent of the subtitle projects: a book
 //! has no source clip and no timeline, only an ordered chapter/paragraph
-//! structure. Generated audio is cached per segment and invalidated when
-//! the wording, voice, trim, gain, engine or effect preset changes.
+//! structure. Generated audio is cached per segment as MP3 (a fraction of
+//! the space a per-segment WAV would take) and invalidated when the wording,
+//! voice, trim, gain, engine or effect preset changes.
 
 use crate::{
-    export::audio_to_mp3,
+    export::{audio_to_mp3, audio_to_mp3_at},
     profiles::ProfileStore,
     reference::{is_valid_id, new_id, write_atomic},
 };
@@ -20,6 +21,7 @@ use laverock_core::{
     decode_wav, encode_wav, resample_mono, trim_silence, Audio, CoreError, EffectChain,
     EngineManager, Result, SynthRequest,
 };
+use rusty_mp3::Mp3Decoder;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -33,6 +35,10 @@ const SEGMENT_DIR: &str = "segments";
 const EXPORT_DIR: &str = "exports";
 const MAX_SEGMENT_CHARS: usize = 20_000;
 const MAX_CHAPTER_TITLE_CHARS: usize = 200;
+/// Segment caches are speech, mono, and often 16/24 kHz; 128 kbps keeps the
+/// cache from becoming the quality ceiling for final exports while still
+/// being a fraction of a per-segment WAV.
+const SEGMENT_BITRATE_KBPS: u32 = 128;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudiobookSegment {
@@ -102,8 +108,11 @@ impl Chapter {
 pub struct Export {
     pub name: String,
     pub path: String,
-    /// `wav` or `mp3`.
+    /// `wav`, `mp3` or `m4b`.
     pub kind: String,
+    /// Display title: the book name, or the chapter title for a split MP3.
+    #[serde(default)]
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -279,7 +288,8 @@ impl AudiobookStore {
     }
 
     /// Path of a segment's generated audio. The id becomes a file name, so
-    /// only a valid id is accepted.
+    /// only a valid id is accepted. New caches are MP3; older books may
+    /// still point at a `.wav` file through `tts_path`.
     pub fn segment_file(&self, book_id: &str, segment_id: &str) -> Result<PathBuf> {
         if !is_valid_id(segment_id) {
             return Err(CoreError::NotFound(segment_id.to_string()));
@@ -287,31 +297,61 @@ impl AudiobookStore {
         Ok(self
             .dir(book_id)?
             .join(SEGMENT_DIR)
-            .join(format!("{segment_id}.wav")))
+            .join(format!("{segment_id}.mp3")))
     }
 
+    /// Resolve the cached file recorded on a segment, rejecting paths that
+    /// could escape the book directory.
+    pub fn cached_segment_file(
+        &self,
+        book_id: &str,
+        segment: &AudiobookSegment,
+    ) -> Result<PathBuf> {
+        let relative = segment.tts_path.as_str();
+        if !relative.starts_with("segments/") || relative.contains("..") || relative.contains('\\')
+        {
+            return Err(CoreError::BadRequest(
+                "invalid segment audio path".to_string(),
+            ));
+        }
+        Ok(self.dir(book_id)?.join(relative))
+    }
+
+    /// Encode and store one segment's audio as MP3.
     pub fn write_segment_audio(
         &self,
         book_id: &str,
         segment_id: &str,
-        wav: &[u8],
+        audio: &Audio,
     ) -> Result<PathBuf> {
         let path = self.segment_file(book_id, segment_id)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        write_atomic(&path, wav)?;
+        let mp3 = audio_to_mp3_at(audio, SEGMENT_BITRATE_KBPS)?;
+        write_atomic(&path, &mp3)?;
         Ok(path)
     }
 
-    pub fn segment_audio(&self, book_id: &str, segment_id: &str) -> Result<Vec<u8>> {
+    /// Cached audio bytes plus the HTTP content type for a segment.
+    pub fn segment_media(
+        &self,
+        book_id: &str,
+        segment_id: &str,
+    ) -> Result<(Vec<u8>, &'static str)> {
         let book = self.load(book_id)?;
         let segment = find_segment(&book, segment_id)
             .ok_or_else(|| CoreError::NotFound(segment_id.to_string()))?;
         if segment.tts_path.is_empty() {
             return Err(CoreError::NotFound(format!("{book_id}/{segment_id}")));
         }
-        Ok(fs::read(self.segment_file(book_id, segment_id)?)?)
+        let path = self.cached_segment_file(book_id, segment)?;
+        let content_type = if segment.tts_path.ends_with(".mp3") {
+            "audio/mpeg"
+        } else {
+            "audio/wav"
+        };
+        Ok((fs::read(path)?, content_type))
     }
 
     /// Store a finished export and record it on the book.
@@ -320,6 +360,7 @@ impl AudiobookStore {
         book_id: &str,
         name: &str,
         kind: &str,
+        title: &str,
         bytes: &[u8],
     ) -> Result<Audiobook> {
         let name = export_file_name(name)?;
@@ -330,10 +371,33 @@ impl AudiobookStore {
         let tmp = dir.join(format!(".{name}.tmp"));
         fs::write(&tmp, bytes)?;
         fs::rename(&tmp, dir.join(name))?;
-        self.record_export(book_id, name, kind)
+        self.record_export(book_id, name, kind, title)
     }
 
-    pub fn record_export(&self, book_id: &str, name: &str, kind: &str) -> Result<Audiobook> {
+    /// Move an already-written export file (e.g. ffmpeg's M4B output) into
+    /// place and record it on the book.
+    pub fn write_export_from_path(
+        &self,
+        book_id: &str,
+        name: &str,
+        kind: &str,
+        title: &str,
+        source: &Path,
+    ) -> Result<Audiobook> {
+        let name = export_file_name(name)?;
+        let dir = self.dir(book_id)?.join(EXPORT_DIR);
+        fs::create_dir_all(&dir)?;
+        fs::rename(source, dir.join(name))?;
+        self.record_export(book_id, name, kind, title)
+    }
+
+    pub fn record_export(
+        &self,
+        book_id: &str,
+        name: &str,
+        kind: &str,
+        title: &str,
+    ) -> Result<Audiobook> {
         let name = export_file_name(name)?;
         let mut book = self.load(book_id)?;
         book.exports.retain(|export| export.name != name);
@@ -341,10 +405,16 @@ impl AudiobookStore {
             name: name.to_string(),
             path: format!("{EXPORT_DIR}/{name}"),
             kind: kind.to_string(),
+            title: title.to_string(),
         });
         book.updated_at = now_secs();
         self.save(&book)?;
         Ok(book)
+    }
+
+    /// Directory holding a book's finished exports.
+    pub fn export_dir(&self, book_id: &str) -> Result<PathBuf> {
+        Ok(self.dir(book_id)?.join(EXPORT_DIR))
     }
 
     pub fn export_file(&self, book_id: &str, name: &str) -> Result<Vec<u8>> {
@@ -391,7 +461,7 @@ fn find_segment<'a>(book: &'a Audiobook, segment_id: &str) -> Option<&'a Audiobo
 
 /// The reference clip handed to the engine, prepared like the synthesize
 /// endpoint prepares an uploaded prompt.
-struct Voice {
+pub struct Voice {
     samples: Vec<f32>,
     sample_rate: i32,
     text: Option<String>,
@@ -426,8 +496,76 @@ fn prepare_voice(
     })
 }
 
+/// One segment to synthesize: either a stored segment or an unsaved preview
+/// from the editor.
+pub struct SegmentInput<'a> {
+    pub text: &'a str,
+    pub voice_id: &'a str,
+    pub trim: bool,
+    pub gain_db: f32,
+}
+
+/// Synthesize one segment and apply its trim, gain and the book's effect
+/// chain. Voices are cached by resolved id, so a book with many segments
+/// only loads each reference clip once.
+#[allow(clippy::too_many_arguments)]
+pub fn synthesize_segment(
+    manager: &EngineManager,
+    profiles: &ProfileStore,
+    chain: &EffectChain,
+    engine_id: &str,
+    default_voice: &str,
+    speed: f32,
+    num_steps: i32,
+    input: SegmentInput<'_>,
+    voices: &mut HashMap<String, Voice>,
+) -> Result<Audio> {
+    let voice_id = if input.voice_id.trim().is_empty() {
+        default_voice.trim().to_string()
+    } else {
+        input.voice_id.trim().to_string()
+    };
+    if !voices.contains_key(&voice_id) {
+        let voice = prepare_voice(profiles, manager, engine_id, &voice_id)?;
+        voices.insert(voice_id.clone(), voice);
+    }
+    let voice = &voices[&voice_id];
+    let request = SynthRequest {
+        text: input.text.trim().to_string(),
+        prompt_text: voice.text.clone(),
+        prompt_samples: voice.samples.clone(),
+        prompt_sr: voice.sample_rate,
+        speed,
+        num_steps,
+        params: Default::default(),
+        input_samples: Vec::new(),
+        input_sr: 0,
+        progress: None,
+        audio: None,
+    };
+    let audio = manager.synthesize(engine_id, &request)?;
+    let mut audio = Audio::mono(audio.samples, audio.sample_rate);
+    if input.trim {
+        let trimmed = trim_silence(&audio.samples, audio.sample_rate.max(1) as u32, 0.10);
+        if !trimmed.is_empty() {
+            audio.samples = trimmed.into_owned();
+        }
+    }
+    if input.gain_db != 0.0 {
+        let gain = 10f32.powf(input.gain_db / 20.0);
+        for sample in &mut audio.samples {
+            *sample = (*sample * gain).clamp(-1.0, 1.0);
+        }
+    }
+    if chain.is_empty() {
+        Ok(audio)
+    } else {
+        chain.apply(&audio)
+    }
+}
+
 /// Synthesize every segment with text (or only `only`) into
-/// `segments/<id>.wav`. Finished segments are saved as they go, so a
+/// `segments/<id>.mp3`. Finished segments are saved as they go, so a
 /// cancelled or failed run keeps the work already done.
 ///
 /// Returns the number of segments synthesized.
@@ -476,64 +614,37 @@ pub fn synthesize(
             break;
         }
         progress(step, total);
-        let voice_id = {
+        let (segment_id, audio) = {
             let segment = &book.chapters[chapter].segments[segment_index];
-            if segment.voice_id.trim().is_empty() {
-                book.voice_id.trim().to_string()
-            } else {
-                segment.voice_id.trim().to_string()
-            }
+            let audio = match synthesize_segment(
+                manager,
+                profiles,
+                chain,
+                &engine_id,
+                &book.voice_id,
+                defaults.speed,
+                defaults.num_steps,
+                SegmentInput {
+                    text: &segment.text,
+                    voice_id: &segment.voice_id,
+                    trim: segment.trim,
+                    gain_db: segment.gain_db,
+                },
+                &mut voices,
+            ) {
+                Ok(audio) => audio,
+                Err(e) => {
+                    book.chapters[chapter].segments[segment_index].status = "failed".to_string();
+                    let _ = store.save(book);
+                    return Err(e);
+                }
+            };
+            (segment.id.clone(), audio)
         };
-        if !voices.contains_key(&voice_id) {
-            let voice = prepare_voice(profiles, manager, &engine_id, &voice_id)?;
-            voices.insert(voice_id.clone(), voice);
-        }
-        let voice = &voices[&voice_id];
-        let segment = &book.chapters[chapter].segments[segment_index];
-        let request = SynthRequest {
-            text: segment.text.trim().to_string(),
-            prompt_text: voice.text.clone(),
-            prompt_samples: voice.samples.clone(),
-            prompt_sr: voice.sample_rate,
-            speed: defaults.speed,
-            num_steps: defaults.num_steps,
-            params: Default::default(),
-            input_samples: Vec::new(),
-            input_sr: 0,
-            progress: None,
-            audio: None,
-        };
-        let audio = match manager.synthesize(&engine_id, &request) {
-            Ok(audio) => audio,
-            Err(e) => {
-                book.chapters[chapter].segments[segment_index].status = "failed".to_string();
-                let _ = store.save(book);
-                return Err(e);
-            }
-        };
-        let mut audio = Audio::mono(audio.samples, audio.sample_rate);
-        if segment.trim {
-            let trimmed = trim_silence(&audio.samples, audio.sample_rate.max(1) as u32, 0.10);
-            if !trimmed.is_empty() {
-                audio.samples = trimmed.into_owned();
-            }
-        }
-        if segment.gain_db != 0.0 {
-            let gain = 10f32.powf(segment.gain_db / 20.0);
-            for sample in &mut audio.samples {
-                *sample = (*sample * gain).clamp(-1.0, 1.0);
-            }
-        }
-        let audio = if chain.is_empty() {
-            audio
-        } else {
-            chain.apply(&audio)?
-        };
-        let wav = encode_wav(&audio.samples, audio.sample_rate)?;
-        store.write_segment_audio(&book.id, &segment.id, &wav)?;
+        store.write_segment_audio(&book.id, &segment_id, &audio)?;
         let duration = audio.samples.len() as f32 / audio.sample_rate.max(1) as f32;
         let segment = &mut book.chapters[chapter].segments[segment_index];
-        segment.tts_path = format!("{SEGMENT_DIR}/{}.wav", segment.id);
+        segment.tts_path = format!("{SEGMENT_DIR}/{segment_id}.mp3");
         segment.tts_duration = duration;
         segment.status = "done".to_string();
         store.save(book)?;
@@ -549,6 +660,41 @@ pub struct ChapterMark {
     pub title: String,
     pub start_ms: u64,
     pub end_ms: u64,
+}
+
+/// Decode a cached segment. New caches are MP3; books created before the
+/// cache switched formats still hold WAV.
+fn decode_cached_audio(bytes: &[u8], path: &str) -> Result<(Vec<f32>, u32)> {
+    if path.ends_with(".mp3") {
+        let mut decoder = Mp3Decoder::new();
+        decoder.push(bytes);
+        decoder.flush();
+        let mut samples = Vec::new();
+        let mut rate = 0u32;
+        while let Ok(frame) = decoder.next_frame() {
+            if rate == 0 {
+                rate = frame.sample_rate.max(1);
+            }
+            let channels = frame.channels.max(1) as usize;
+            if channels == 1 {
+                samples.extend_from_slice(&frame.samples);
+            } else {
+                samples.extend(
+                    frame
+                        .samples
+                        .chunks(channels)
+                        .map(|chunk| chunk.iter().copied().sum::<f32>() / channels as f32),
+                );
+            }
+        }
+        if samples.is_empty() {
+            return Err(CoreError::Synth("无法解码分段音频缓存".into()));
+        }
+        Ok((samples, rate.max(1)))
+    } else {
+        let (samples, rate) = decode_wav(bytes)?;
+        Ok((samples, rate.max(1) as u32))
+    }
 }
 
 /// Concatenate every generated segment into one mono track, inserting the
@@ -567,9 +713,8 @@ pub fn assemble(store: &AudiobookStore, book: &Audiobook) -> Result<(Audio, Vec<
             }
             // The book is already loaded; read the file directly instead of
             // re-parsing book.json once per segment.
-            let bytes = fs::read(store.segment_file(&book.id, &segment.id)?)?;
-            let (samples, sample_rate) = decode_wav(&bytes)?;
-            let sample_rate = sample_rate.max(1) as u32;
+            let bytes = fs::read(store.cached_segment_file(&book.id, segment)?)?;
+            let (samples, sample_rate) = decode_cached_audio(&bytes, &segment.tts_path)?;
             let target = *rate.get_or_insert(sample_rate);
             let samples = if sample_rate == target {
                 samples
@@ -626,6 +771,55 @@ pub fn export_wav(audio: &Audio) -> Result<Vec<u8>> {
 pub fn export_mp3(audio: &Audio, title: &str, marks: &[ChapterMark]) -> Result<Vec<u8>> {
     let mp3 = audio_to_mp3(audio)?;
     Ok(prepend_id3_chapters(&mp3, title, marks))
+}
+
+/// Encode each chapter as its own MP3, ready to be zipped. The chapter gaps
+/// are omitted, so every file starts with speech. Names are numbered and
+/// keep the chapter title where possible.
+pub fn export_mp3_chapters(audio: &Audio, marks: &[ChapterMark]) -> Result<Vec<(String, Vec<u8>)>> {
+    let rate = audio.sample_rate.max(1) as u32;
+    let mut files = Vec::with_capacity(marks.len());
+    for (index, mark) in marks.iter().enumerate() {
+        let start = ((mark.start_ms * u64::from(rate)) / 1_000) as usize;
+        let end = ((mark.end_ms * u64::from(rate)) / 1_000) as usize;
+        let start = start.min(audio.samples.len());
+        let end = end.min(audio.samples.len()).max(start);
+        if start == end {
+            continue;
+        }
+        let chapter = Audio::mono(audio.samples[start..end].to_vec(), audio.sample_rate);
+        files.push((
+            chapter_file_name(index, &mark.title),
+            audio_to_mp3(&chapter)?,
+        ));
+    }
+    Ok(files)
+}
+
+fn chapter_file_name(index: usize, title: &str) -> String {
+    let cleaned: String = title
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = cleaned
+        .trim()
+        .trim_matches('.')
+        .chars()
+        .take(60)
+        .collect::<String>();
+    let cleaned = if cleaned.is_empty() {
+        format!("Chapter {}", index + 1)
+    } else {
+        cleaned
+    };
+    format!("{:02} - {}.mp3", index + 1, cleaned)
 }
 
 fn chapter_title(chapter: &Chapter, index: usize) -> String {
@@ -797,29 +991,47 @@ fn keep_generated_audio(dir: &Path, old: &[Chapter], new: &mut [Chapter], invali
         .flat_map(|chapter| chapter.segments.iter_mut())
     {
         kept.insert(segment.id.clone());
+        let prev = previous.get(segment.id.as_str()).copied();
         let same = !invalidate_all
-            && previous.get(segment.id.as_str()).is_some_and(|prev| {
+            && prev.is_some_and(|prev| {
                 prev.text == segment.text
                     && prev.voice_id == segment.voice_id
                     && prev.trim == segment.trim
                     && prev.gain_db == segment.gain_db
             });
-        let file = segment_file_in(dir, &segment.id);
-        if same && file.is_file() {
-            let prev = previous[segment.id.as_str()];
-            segment.tts_path = prev.tts_path.clone();
-            segment.tts_duration = prev.tts_duration;
-            segment.status = prev.status.clone();
-        } else {
-            segment.tts_path.clear();
-            segment.tts_duration = 0.0;
-            segment.status = default_status();
-            let _ = fs::remove_file(file);
+        // A cache from before the MP3 switch may still be a WAV; trust the
+        // path recorded on the old segment.
+        let cached =
+            prev.filter(|prev| !prev.tts_path.is_empty() && dir.join(&prev.tts_path).is_file());
+        if same {
+            if let Some(prev) = cached {
+                segment.tts_path = prev.tts_path.clone();
+                segment.tts_duration = prev.tts_duration;
+                segment.status = prev.status.clone();
+                continue;
+            }
+        }
+        segment.tts_path.clear();
+        segment.tts_duration = 0.0;
+        segment.status = default_status();
+        remove_segment_files(dir, &segment.id, prev);
+    }
+    for (id, prev) in previous {
+        if !kept.contains(id) {
+            remove_segment_files(dir, id, Some(prev));
         }
     }
-    for id in previous.keys().filter(|id| !kept.contains(**id)) {
-        let _ = fs::remove_file(segment_file_in(dir, id));
+}
+
+fn remove_segment_files(dir: &Path, segment_id: &str, previous: Option<&AudiobookSegment>) {
+    if let Some(prev) = previous {
+        if !prev.tts_path.is_empty() {
+            let _ = fs::remove_file(dir.join(&prev.tts_path));
+        }
     }
+    let _ = fs::remove_file(segment_file_in(dir, segment_id));
+    // Clean up a WAV cache from before the format switch.
+    let _ = fs::remove_file(dir.join(SEGMENT_DIR).join(format!("{segment_id}.wav")));
 }
 
 fn clear_generated_audio(dir: &Path, chapters: &mut [Chapter]) {
@@ -830,12 +1042,12 @@ fn clear_generated_audio(dir: &Path, chapters: &mut [Chapter]) {
         segment.tts_path.clear();
         segment.tts_duration = 0.0;
         segment.status = default_status();
-        let _ = fs::remove_file(segment_file_in(dir, &segment.id));
+        remove_segment_files(dir, &segment.id, None);
     }
 }
 
 fn segment_file_in(dir: &Path, segment_id: &str) -> PathBuf {
-    dir.join(SEGMENT_DIR).join(format!("{segment_id}.wav"))
+    dir.join(SEGMENT_DIR).join(format!("{segment_id}.mp3"))
 }
 
 fn export_file_name(name: &str) -> Result<&str> {
@@ -907,9 +1119,16 @@ mod tests {
         }
     }
 
+    /// Write a WAV cache directly. The exact samples matter to the assembly
+    /// test, and the WAV path also covers books created before the switch to
+    /// MP3 caches.
     fn write_audio(store: &AudiobookStore, book: &mut Audiobook, id: &str, samples: &[f32]) {
-        let wav = encode_wav(samples, 8_000).unwrap();
-        store.write_segment_audio(&book.id, id, &wav).unwrap();
+        let path = store
+            .segment_file(&book.id, id)
+            .unwrap()
+            .with_extension("wav");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, encode_wav(samples, 8_000).unwrap()).unwrap();
         for chapter in &mut book.chapters {
             if let Some(segment) = chapter.segments.iter_mut().find(|s| s.id == id) {
                 segment.tts_path = format!("{SEGMENT_DIR}/{id}.wav");
@@ -918,6 +1137,35 @@ mod tests {
             }
         }
         store.save(book).unwrap();
+    }
+
+    #[test]
+    fn caches_segments_as_mp3_and_assembles_them() {
+        let (store, dir) = store("mp3-cache");
+        let book = store.create("Book", "engine", "").unwrap();
+        let mut book = store
+            .update(
+                &book.id,
+                Update {
+                    chapters: Some(vec![chapter("c1", "One", vec![segment("s1", "hello")])]),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        let audio = Audio::mono(vec![0.2; 8_000], 8_000);
+        let path = store.write_segment_audio(&book.id, "s1", &audio).unwrap();
+        assert_eq!(path.extension().and_then(|e| e.to_str()), Some("mp3"));
+        book.chapters[0].segments[0].tts_path = format!("{SEGMENT_DIR}/s1.mp3");
+        book.chapters[0].segments[0].tts_duration = 1.0;
+        book.chapters[0].segments[0].status = "done".into();
+        store.save(&book).unwrap();
+
+        let (assembled, marks) = assemble(&store, &book).unwrap();
+        assert_eq!(assembled.sample_rate, 8_000);
+        assert!(!assembled.samples.is_empty());
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].title, "One");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1006,7 +1254,7 @@ mod tests {
             .unwrap();
         assert!(edited.chapters[0].segments[0].tts_path.is_empty());
         assert_eq!(edited.chapters[0].segments[0].status, "pending");
-        assert!(store.segment_audio(&book.id, "s1").is_err());
+        assert!(store.segment_media(&book.id, "s1").is_err());
 
         let _ = fs::remove_dir_all(dir);
     }

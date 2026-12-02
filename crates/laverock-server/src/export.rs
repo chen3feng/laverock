@@ -44,6 +44,12 @@ pub fn wav_to_mp3(wav: &[u8]) -> Result<Vec<u8>> {
 /// Encode in-memory PCM as MP3. Unlike [`wav_to_mp3`] there is no upload
 /// size cap: whole-book exports are assembled here and can be hours long.
 pub fn audio_to_mp3(audio: &Audio) -> Result<Vec<u8>> {
+    audio_to_mp3_at(audio, BITRATE_KBPS)
+}
+
+/// Same as [`audio_to_mp3`], with a caller-chosen bitrate. Segment caches use
+/// a lower bitrate than final exports to keep intermediate files small.
+pub fn audio_to_mp3_at(audio: &Audio, bitrate_kbps: u32) -> Result<Vec<u8>> {
     if audio.samples.is_empty() {
         return Err(CoreError::UserError(i18n::Message::new(Key::WavNoAudio)));
     }
@@ -63,7 +69,7 @@ pub fn audio_to_mp3(audio: &Audio) -> Result<Vec<u8>> {
     };
 
     let mut encoder = Mp3Encoder::new(Mp3EncoderConfig {
-        bitrate_kbps: BITRATE_KBPS,
+        bitrate_kbps,
         vbr_quality: None,
     });
     // 192 kbps is an MPEG-1 rate; MPEG-2/2.5 (16/24 kHz engine output) snaps

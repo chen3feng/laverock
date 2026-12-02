@@ -2,7 +2,10 @@
     <section id="page-audiobooks" class="page">
       <div class="page-head" style="display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap">
         <div><h1 data-i18n="audiobooks.title">有声书</h1><p class="sub" data-i18n="audiobooks.sub">按章节组织长文本，逐段指定声音，整本导出 WAV 或带章节标记的 MP3。</p></div>
-        <div><button id="newBookBtn" type="button" data-i18n="audiobooks.new">＋ 新建有声书</button></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="ghost" id="importBookBtn" type="button" data-i18n="audiobooks.import">导入 TXT</button>
+          <button id="newBookBtn" type="button" data-i18n="audiobooks.new">＋ 新建有声书</button>
+        </div>
       </div>
 
       <div class="card" id="newBookCard" hidden>
@@ -35,10 +38,10 @@
         </div>
         <div class="actions">
           <button id="bookSave" type="button" data-i18n="audiobooks.save">保存</button>
+          <button class="ghost" id="bookImport" type="button" data-i18n="audiobooks.import">导入 TXT</button>
           <button class="ghost" id="bookSynthesize" type="button" data-i18n="audiobooks.synthesize">生成全部</button>
           <button class="ghost" id="bookSynthCancel" type="button" data-i18n="cancel" hidden>取消</button>
-          <button class="ghost" id="bookExportWav" type="button">WAV</button>
-          <button class="ghost" id="bookExportMp3" type="button" data-i18n="audiobooks.export.mp3">MP3（章节）</button>
+          <button class="ghost" id="bookExport" type="button" data-i18n="audiobooks.export">导出…</button>
           <button class="ghost danger" id="bookDelete" type="button" data-i18n="ui.delete">删除</button>
           <button class="ghost" id="bookClose" type="button" data-i18n="audiobooks.close">关闭</button>
         </div>
@@ -74,10 +77,10 @@
         <button class="ghost small" id="bookAddChapter" type="button" data-i18n="audiobooks.add_chapter">＋ 添加章节</button>
 
         <div class="project-mix-result" id="bookExportResult" hidden>
-          <b data-i18n="audiobooks.export.result">整本导出</b>
-          <a id="bookExportWavLink" class="hint" href="#">WAV</a>
-          <a id="bookExportMp3Link" class="hint" href="#">MP3</a>
+          <b data-i18n="audiobooks.export.result">导出文件</b>
+          <div id="bookExportLinks"></div>
         </div>
         <audio id="bookSegAudio" hidden></audio>
+        <audio id="bookPreviewAudio" hidden></audio>
       </div>
     </section>

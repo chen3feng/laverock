@@ -165,6 +165,13 @@ function closeBookEditor() {
   $('bookSynthProgress').hidden = true;
   $('bookSegAudio').pause();
   $('bookSegAudio').removeAttribute('src');
+  const preview = $('bookPreviewAudio');
+  preview.pause();
+  if (preview.dataset.url) {
+    URL.revokeObjectURL(preview.dataset.url);
+    delete preview.dataset.url;
+  }
+  preview.removeAttribute('src');
 }
 
 function syncBookMeta() {
@@ -273,6 +280,7 @@ function bookSegmentRow(segment, chapterIndex, index) {
       <span class="pill ${statusClass}">${esc(bookStatusLabel(segment.status))}</span>
       <span class="hint">${segment.tts_duration ? fmtDur(segment.tts_duration) : ''}</span>
       <div class="book-seg-actions">
+        <button class="ghost small seg-preview" type="button" title="${esc(t('audiobooks.segment.preview'))}">🎧</button>
         <button class="ghost small seg-play" type="button" title="${esc(t('audiobooks.segment.play'))}"${segment.tts_path ? '' : ' hidden'}>▶</button>
         <button class="ghost small seg-rerun" type="button" title="${esc(t('audiobooks.segment.rerun'))}">↻</button>
         <button class="ghost small seg-up" type="button" title="${esc(t('audiobooks.move_up'))}"${index === 0 ? ' disabled' : ''}>↑</button>
@@ -311,6 +319,7 @@ function bookSegmentRow(segment, chapterIndex, index) {
   }
   voice.value = segment.voice_id || '';
 
+  row.querySelector('.seg-preview').onclick = (e) => previewSegment(chapterIndex, index, e.currentTarget);
   row.querySelector('.seg-play').onclick = () => playBookSegment(segment.id);
   row.querySelector('.seg-rerun').onclick = () => synthesizeBook([segment.id]);
   row.querySelector('.seg-up').onclick = () => mutateBook(() => {
@@ -436,22 +445,81 @@ async function reloadCurrentBook() {
 function renderBookExport() {
   if (!currentBook) return;
   const exports = currentBook.exports || [];
-  const wav = exports.find((e) => e.name === 'book.wav');
-  const mp3 = exports.find((e) => e.name === 'book.mp3');
-  $('bookExportResult').hidden = !wav && !mp3;
+  const host = $('bookExportLinks');
+  host.innerHTML = '';
+  $('bookExportResult').hidden = exports.length === 0;
   const stem = (currentBook.name || 'audiobook').replace(/[\\/:*?"<>|]+/g, '_');
   const url = (name) => `/api/audiobooks/${encodeURIComponent(currentBook.id)}/files/${encodeURIComponent(name)}?v=${currentBook.updated_at}`;
-  const wavLink = $('bookExportWavLink');
-  wavLink.hidden = !wav;
-  if (wav) {
-    wavLink.href = url('book.wav');
-    wavLink.download = `${stem}.wav`;
+  for (const item of exports) {
+    const link = document.createElement('a');
+    link.className = 'hint';
+    link.href = url(item.name);
+    link.download = exportDownloadName(stem, item);
+    link.textContent = exportLabel(item);
+    host.appendChild(link);
   }
-  const mp3Link = $('bookExportMp3Link');
-  mp3Link.hidden = !mp3;
-  if (mp3) {
-    mp3Link.href = url('book.mp3');
-    mp3Link.download = `${stem}.mp3`;
+}
+
+function exportLabel(item) {
+  const kind = item.kind === 'zip'
+    ? t('audiobooks.export.zip')
+    : (item.kind || '').toUpperCase();
+  return `${kind} · ${item.title || item.name}`;
+}
+
+function exportDownloadName(stem, item) {
+  const ext = item.name.split('.').pop() || item.kind;
+  if (item.name.startsWith('book')) return `${stem}.${ext}`;
+  const title = (item.title || item.name).replace(/[\\/:*?"<>|]+/g, '_');
+  return `${stem} - ${title}.${ext}`;
+}
+
+async function previewSegment(chapterIndex, index, button) {
+  if (!currentBook || !bookDraft) return;
+  collectBookEditor();
+  const segment = bookDraft.chapters[chapterIndex]?.segments[index];
+  if (!segment || !segment.text.trim()) {
+    toast(t('audiobooks.segment.preview_empty'), true);
+    return;
+  }
+  if (!bookDraft.engine_id) {
+    toast(t('audiobooks.synth.no_engine'), true);
+    return;
+  }
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = '…';
+  try {
+    const res = await apiFetch(
+      `/api/audiobooks/${encodeURIComponent(currentBook.id)}/preview`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: segment.text,
+          voice_id: segment.voice_id,
+          trim: segment.trim,
+          gain_db: segment.gain_db,
+        }),
+      },
+    );
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error || res.statusText || ('HTTP ' + res.status));
+    }
+    const blob = await res.blob();
+    const player = $('bookPreviewAudio');
+    if (player.dataset.url) URL.revokeObjectURL(player.dataset.url);
+    const url = URL.createObjectURL(blob);
+    player.dataset.url = url;
+    player.src = url;
+    pauseOtherAudio(player);
+    await player.play();
+  } catch (e) {
+    toast(t('audiobooks.segment.preview_failed') + e.message, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
   }
 }
 
@@ -510,7 +578,7 @@ async function cancelBookSynth() {
   }
 }
 
-async function exportBook(format) {
+async function exportBook() {
   if (!currentBook) return;
   try {
     await saveBook(true);
@@ -518,15 +586,36 @@ async function exportBook(format) {
     toast(t('audiobooks.save_failed') + e.message, true);
     return;
   }
+  const dialog = await showDialog({
+    title: t('audiobooks.export.title'),
+    message: ffmpegAvailable
+      ? t('audiobooks.export.hint')
+      : t('audiobooks.export.hint_no_ffmpeg'),
+    okText: t('audiobooks.export.run'),
+    fields: [{
+      type: 'select',
+      name: 'format',
+      label: t('audiobooks.export.format'),
+      value: 'mp3',
+      options: [
+        { value: 'mp3', label: t('audiobooks.export.mp3') },
+        { value: 'mp3-split', label: t('audiobooks.export.mp3_split') },
+        { value: 'm4b', label: t('audiobooks.export.m4b') },
+        { value: 'wav', label: t('audiobooks.export.wav') },
+      ],
+    }],
+  });
+  if (!dialog || !dialog.ok) return;
+  const format = dialog.values.format || 'mp3';
   const fd = new FormData();
   fd.append('format', format);
   const progress = $('bookSynthProgress');
   const status = $('bookSynthStatus');
+  const button = $('bookExport');
   progress.hidden = false;
   progress.value = 0;
   status.textContent = t('audiobooks.export.starting');
-  $('bookExportWav').disabled = true;
-  $('bookExportMp3').disabled = true;
+  button.disabled = true;
   try {
     const result = await runJob(
       `/api/audiobooks/${encodeURIComponent(currentBook.id)}/export`,
@@ -545,8 +634,7 @@ async function exportBook(format) {
   } catch (e) {
     status.textContent = t('audiobooks.export.failed') + e.message;
   } finally {
-    $('bookExportWav').disabled = false;
-    $('bookExportMp3').disabled = false;
+    button.disabled = false;
   }
 }
 
@@ -602,6 +690,173 @@ async function createBook() {
   }
 }
 
+// ---------------------------------------------------------------- import
+
+// Decode a local text file. UTF-8 and GB18030 decoders ship with browsers;
+// UTF-16 without a BOM is detected from the NUL byte pattern.
+async function readTextFile(file) {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const decode = (encoding, bytes = buf) => {
+    try {
+      return new TextDecoder(encoding).decode(bytes);
+    } catch (_) {
+      return null;
+    }
+  };
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    return decode('utf-8', buf.subarray(3)) ?? '';
+  }
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return decode('utf-16le', buf.subarray(2)) ?? decode('utf-8') ?? '';
+  }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    return decode('utf-16be', buf.subarray(2)) ?? decode('utf-8') ?? '';
+  }
+  const sample = buf.subarray(0, Math.min(buf.length, 4096));
+  let zerosEven = 0;
+  let zerosOdd = 0;
+  for (let i = 0; i < sample.length; i += 1) {
+    if (sample[i] !== 0) continue;
+    if (i % 2 === 0) zerosEven += 1;
+    else zerosOdd += 1;
+  }
+  if (zerosOdd > sample.length / 4) return decode('utf-16le') ?? '';
+  if (zerosEven > sample.length / 4) return decode('utf-16be') ?? '';
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch (_) {
+    // GB18030 covers GBK/GB2312, the common legacy Chinese encodings.
+    return decode('gb18030') ?? new TextDecoder('utf-8').decode(buf);
+  }
+}
+
+async function parseBookText(file, skipFrontMatter) {
+  const text = await readTextFile(file);
+  if (!text.trim()) throw new Error(t('audiobooks.import.empty_file'));
+  const title = file.name
+    .replace(/\.[^.]+$/, '')
+    .replace(/[_\-\s]*(全文|全本|完本|精校版)$/, '')
+    .trim();
+  const parsed = await api('/api/audiobooks/parse', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, title, skip_front_matter: !!skipFrontMatter }),
+  });
+  if (!parsed.chapters || !parsed.chapters.length) {
+    throw new Error(t('audiobooks.import.no_chapters'));
+  }
+  return parsed;
+}
+
+function chaptersFromParsed(parsed) {
+  return parsed.chapters.map((chapter) => ({
+    id: bookNewId('c'),
+    title: chapter.title || '',
+    segments: (chapter.segments || []).map((text) => ({ ...newBookSegment(), text })),
+  }));
+}
+
+async function pickBookFile(withMode) {
+  const fields = [
+    { type: 'file', name: 'file', accept: '.txt,text/plain', label: t('audiobooks.import.file') },
+    {
+      type: 'checkbox',
+      name: 'skip_front_matter',
+      label: t('audiobooks.import.skip_front'),
+      value: true,
+    },
+  ];
+  if (withMode) {
+    fields.push({
+      type: 'select',
+      name: 'mode',
+      label: t('audiobooks.import.mode'),
+      value: 'replace',
+      options: [
+        { value: 'replace', label: t('audiobooks.import.mode.replace') },
+        { value: 'append', label: t('audiobooks.import.mode.append') },
+      ],
+    });
+  }
+  const res = await showDialog({
+    title: t('audiobooks.import.title'),
+    message: t('audiobooks.import.hint'),
+    okText: t('audiobooks.import.run'),
+    fields,
+  });
+  if (!res || !res.ok) return null;
+  if (!res.values.file) {
+    toast(t('audiobooks.import.need_file'), true);
+    return null;
+  }
+  return res.values;
+}
+
+function isUntitledBook(name) {
+  const value = (name || '').trim();
+  return !value || value === t('audiobooks.default_name');
+}
+
+async function importNewBook() {
+  const picked = await pickBookFile(false);
+  if (!picked) return;
+  const button = $('importBookBtn');
+  button.disabled = true;
+  try {
+    const parsed = await parseBookText(picked.file, picked.skip_front_matter);
+    const name = parsed.title || t('audiobooks.default_name');
+    const book = await api('/api/audiobooks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, engine_id: '', voice_id: '' }),
+    });
+    const saved = await api(`/api/audiobooks/${encodeURIComponent(book.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chapters: chaptersFromParsed(parsed) }),
+    });
+    toast(t('audiobooks.import.done', {
+      chapters: saved.chapters.length,
+      segments: parsed.segments,
+    }));
+    await loadAudiobooks();
+    openBook(saved);
+  } catch (e) {
+    toast(t('audiobooks.import.failed') + e.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function importIntoBook() {
+  if (!currentBook || !bookDraft) return;
+  const picked = await pickBookFile(true);
+  if (!picked) return;
+  const button = $('bookImport');
+  button.disabled = true;
+  try {
+    const parsed = await parseBookText(picked.file, picked.skip_front_matter);
+    collectBookEditor();
+    const chapters = chaptersFromParsed(parsed);
+    if (picked.mode === 'append') bookDraft.chapters.push(...chapters);
+    else bookDraft.chapters = chapters;
+    if (isUntitledBook(bookDraft.name)) {
+      bookDraft.name = parsed.title;
+      $('bookTitle').value = parsed.title;
+    }
+    renderBookChapters();
+    await saveBook(true);
+    toast(t('audiobooks.import.done', {
+      chapters: parsed.chapters.length,
+      segments: parsed.segments,
+    }));
+  } catch (e) {
+    toast(t('audiobooks.import.failed') + e.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
 $('newBookBtn').onclick = () => {
   $('newBookCard').hidden = false;
   fillBookPickers({ engine_id: '', voice_id: '' }, $('bookNewEngine'), $('bookNewVoice'));
@@ -615,10 +870,11 @@ $('bookCreate').onclick = createBook;
 $('bookSave').onclick = () => {
   saveBook().catch((e) => toast(t('audiobooks.save_failed') + e.message, true));
 };
+$('importBookBtn').onclick = importNewBook;
+$('bookImport').onclick = importIntoBook;
 $('bookSynthesize').onclick = () => synthesizeBook();
 $('bookSynthCancel').onclick = cancelBookSynth;
-$('bookExportWav').onclick = () => exportBook('wav');
-$('bookExportMp3').onclick = () => exportBook('mp3');
+$('bookExport').onclick = exportBook;
 $('bookDelete').onclick = () => {
   if (currentBook) deleteBook(currentBook);
 };

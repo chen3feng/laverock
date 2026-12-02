@@ -2,15 +2,15 @@
 //! whole-book WAV/MP3 export with chapter marks.
 
 use axum::{
-    extract::{Multipart, Path, State},
+    extract::{DefaultBodyLimit, Multipart, Path, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
-use laverock_core::{i18n, EffectChain};
+use laverock_core::{encode_wav, i18n, CoreError, EffectChain};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::{
     projects::{check_engine, check_voice},
@@ -18,6 +18,8 @@ use super::{
 };
 use crate::{
     audiobooks::{self, Audiobook, Update},
+    booktext,
+    media::{Ffmpeg, M4bChapter},
     reference::is_valid_id,
 };
 
@@ -25,10 +27,17 @@ pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/audiobooks", get(list_books).post(create_book))
         .route(
+            "/api/audiobooks/parse",
+            post(parse_text).layer(DefaultBodyLimit::max(
+                booktext::MAX_TEXT_BYTES + 1024 * 1024,
+            )),
+        )
+        .route(
             "/api/audiobooks/{id}",
             get(get_book).patch(update_book).delete(delete_book),
         )
         .route("/api/audiobooks/{id}/synthesize", post(synthesize_book))
+        .route("/api/audiobooks/{id}/preview", post(preview_segment))
         .route("/api/audiobooks/{id}/export", post(export_book))
         .route(
             "/api/audiobooks/{id}/segments/{segment}/audio",
@@ -60,6 +69,28 @@ async fn create_book(
         &body.engine_id,
         &body.voice_id,
     )?))
+}
+
+#[derive(Debug, Deserialize)]
+struct ParseText {
+    text: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    skip_front_matter: bool,
+}
+
+async fn parse_text(Json(body): Json<ParseText>) -> Result<Json<booktext::ParsedBook>, ApiError> {
+    if body.text.len() > booktext::MAX_TEXT_BYTES {
+        return Err(ApiError::bad_request(
+            "the text is too large; 32 MB is the limit",
+        ));
+    }
+    Ok(Json(booktext::parse(
+        &body.text,
+        &body.title,
+        body.skip_front_matter,
+    )))
 }
 
 async fn get_book(
@@ -255,7 +286,7 @@ async fn export_book(
     if format.is_empty() {
         format = "wav".to_string();
     }
-    if format != "wav" && format != "mp3" {
+    if !matches!(format.as_str(), "wav" | "mp3" | "mp3-split" | "m4b") {
         return Err(ApiError::bad_request(format!(
             "unknown export format: {format}"
         )));
@@ -270,6 +301,15 @@ async fn export_book(
     {
         return Err(user_error(i18n::Key::AudiobookNoAudio));
     }
+    let ffmpeg = if format == "m4b" {
+        let configured = state.settings.get().ffmpeg_path;
+        Some(
+            Ffmpeg::discover(&configured)
+                .ok_or_else(|| user_error(i18n::Key::AudiobookM4bNoFfmpeg))?,
+        )
+    } else {
+        None
+    };
 
     let job = state.jobs.create("audiobook-export")?;
     let worker = job.clone();
@@ -301,32 +341,93 @@ async fn export_book(
             }
         };
         worker.set_progress(0.5, None);
-        let (name, kind, bytes) = if format == "mp3" {
-            let stage = i18n::Message::new(i18n::Key::AudiobookMp3Stage).render(lang);
-            worker.emit("stage", serde_json::json!({ "message": stage }));
-            match audiobooks::export_mp3(&audio, &book.name, &marks) {
-                Ok(bytes) => ("book.mp3", "mp3", bytes),
-                Err(e) => {
-                    worker.fail(&render_error(&e, lang));
-                    return;
-                }
-            }
-        } else {
-            match audiobooks::export_wav(&audio) {
-                Ok(bytes) => ("book.wav", "wav", bytes),
-                Err(e) => {
-                    worker.fail(&render_error(&e, lang));
-                    return;
-                }
-            }
-        };
-        worker.set_progress(0.85, None);
         if worker.is_cancelled() {
             worker.finish_cancelled(0);
             return;
         }
-        if let Err(e) = store.write_export(&id, name, kind, &bytes) {
+
+        let written = match format.as_str() {
+            "wav" => audiobooks::export_wav(&audio).and_then(|bytes| {
+                store
+                    .write_export(&id, "book.wav", "wav", &book.name, &bytes)
+                    .map(|_| ())
+            }),
+            "mp3" => {
+                let stage = i18n::Message::new(i18n::Key::AudiobookMp3Stage).render(lang);
+                worker.emit("stage", serde_json::json!({ "message": stage }));
+                audiobooks::export_mp3(&audio, &book.name, &marks).and_then(|bytes| {
+                    store
+                        .write_export(&id, "book.mp3", "mp3", &book.name, &bytes)
+                        .map(|_| ())
+                })
+            }
+            "mp3-split" => {
+                let stage = i18n::Message::new(i18n::Key::AudiobookMp3SplitStage).render(lang);
+                worker.emit("stage", serde_json::json!({ "message": stage }));
+                match audiobooks::export_mp3_chapters(&audio, &marks)
+                    .and_then(|files| crate::zipstore::zip_store(&files).map_err(CoreError::from))
+                {
+                    Ok(bytes) => store
+                        .write_export(&id, "book-chapters.zip", "zip", &book.name, &bytes)
+                        .map(|_| ()),
+                    Err(e) => Err(e),
+                }
+            }
+            "m4b" => {
+                let stage = i18n::Message::new(i18n::Key::AudiobookM4bStage).render(lang);
+                worker.emit("stage", serde_json::json!({ "message": stage }));
+                let ffmpeg = match ffmpeg.as_ref() {
+                    Some(ffmpeg) => ffmpeg,
+                    None => {
+                        worker.fail("ffmpeg is required for M4B export");
+                        return;
+                    }
+                };
+                let chapters: Vec<M4bChapter<'_>> = marks
+                    .iter()
+                    .map(|mark| M4bChapter {
+                        title: &mark.title,
+                        start_ms: mark.start_ms,
+                        end_ms: mark.end_ms,
+                    })
+                    .collect();
+                let dir = match store.export_dir(&id) {
+                    Ok(dir) => dir,
+                    Err(e) => {
+                        worker.fail(&render_error(&e, lang));
+                        return;
+                    }
+                };
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    worker.fail(&e.to_string());
+                    return;
+                }
+                let tmp = dir.join(".book.m4b.tmp");
+                let result = ffmpeg
+                    .encode_m4b(
+                        &audio.samples,
+                        audio.sample_rate.max(1) as u32,
+                        &book.name,
+                        &chapters,
+                        &tmp,
+                    )
+                    .and_then(|_| {
+                        store.write_export_from_path(&id, "book.m4b", "m4b", &book.name, &tmp)
+                    });
+                if result.is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                result.map(|_| ())
+            }
+            _ => unreachable!("format is validated above"),
+        };
+        if let Err(e) = written {
             worker.fail(&render_error(&e, lang));
+            return;
+        }
+        worker.set_progress(0.85, None);
+        if worker.is_cancelled() {
+            worker.finish_cancelled(0);
             return;
         }
         worker.finish(1);
@@ -352,11 +453,100 @@ async fn segment_audio(
     if !is_valid_id(&segment) {
         return Err(ApiError::not_found(segment));
     }
-    let bytes = state.audiobooks.segment_audio(&id, &segment)?;
+    let (bytes, content_type) = state.audiobooks.segment_media(&id, &segment)?;
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, content_type.to_string())],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct PreviewRequest {
+    text: String,
+    #[serde(default)]
+    voice_id: String,
+    #[serde(default = "default_trim")]
+    trim: bool,
+    #[serde(default)]
+    gain_db: f32,
+}
+
+fn default_trim() -> bool {
+    true
+}
+
+/// `POST /api/audiobooks/{id}/preview` — synthesize one unsaved segment with
+/// the book's engine and effect preset and return the WAV directly. Nothing
+/// is written to the book, so the editor can audition text before saving or
+/// generating the whole book.
+async fn preview_segment(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<PreviewRequest>,
+) -> Result<Response, ApiError> {
+    let book = state.audiobooks.get(&id)?;
+    if book.engine_id.trim().is_empty() {
+        return Err(user_error(i18n::Key::AudiobookSynthNoEngine));
+    }
+    check_engine(&state, &book.engine_id)?;
+    let text = body.text.trim().to_string();
+    if text.is_empty() {
+        return Err(ApiError::bad_request("segment text is empty"));
+    }
+    if text.chars().count() > 20_000 {
+        return Err(ApiError::bad_request("segment text is too long"));
+    }
+    if !body.gain_db.is_finite() || !(-24.0..=24.0).contains(&body.gain_db) {
+        return Err(ApiError::bad_request("gain_db must be between -24 and 24"));
+    }
+    let voice_id = if body.voice_id.trim().is_empty() {
+        book.voice_id.trim().to_string()
+    } else {
+        body.voice_id.trim().to_string()
+    };
+    if !voice_id.is_empty() {
+        check_voice(&state, &voice_id)?;
+    }
+    let chain = if book.effect_preset.trim().is_empty() {
+        EffectChain::default()
+    } else {
+        state.presets.get(&book.effect_preset)?.chain
+    };
+
+    let manager = state.manager.clone();
+    let profiles = state.profiles.clone();
+    let engine_id = book.engine_id.clone();
+    let default_voice = book.voice_id.clone();
+    let audio = tokio::task::spawn_blocking(move || {
+        let defaults = manager.manifest_defaults(&engine_id)?;
+        let mut voices = HashMap::new();
+        audiobooks::synthesize_segment(
+            &manager,
+            &profiles,
+            &chain,
+            &engine_id,
+            &default_voice,
+            defaults.speed,
+            defaults.num_steps,
+            audiobooks::SegmentInput {
+                text: &text,
+                voice_id: &voice_id,
+                trim: body.trim,
+                gain_db: body.gain_db,
+            },
+            &mut voices,
+        )
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("preview task failed: {e}")))??;
+
+    let wav = encode_wav(&audio.samples, audio.sample_rate)?;
     Ok((
         StatusCode::OK,
         [(header::CONTENT_TYPE, "audio/wav".to_string())],
-        bytes,
+        wav,
     )
         .into_response())
 }
@@ -368,6 +558,10 @@ async fn book_file(
     let bytes = state.audiobooks.export_file(&id, &name)?;
     let content_type = if name.ends_with(".mp3") {
         "audio/mpeg"
+    } else if name.ends_with(".m4b") {
+        "audio/mp4"
+    } else if name.ends_with(".zip") {
+        "application/zip"
     } else {
         "audio/wav"
     };
