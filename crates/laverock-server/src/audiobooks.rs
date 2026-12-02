@@ -330,6 +330,8 @@ impl AudiobookStore {
         }
         let mp3 = audio_to_mp3_at(audio, SEGMENT_BITRATE_KBPS)?;
         write_atomic(&path, &mp3)?;
+        // A book generated before the MP3 switch may still have a WAV here.
+        let _ = fs::remove_file(path.with_extension("wav"));
         Ok(path)
     }
 
