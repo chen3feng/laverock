@@ -11,7 +11,7 @@ use axum::{
 use base64::Engine as _;
 use laverock_core::{
     decode_wav, encode_wav_channels, trim_silence, Audio, AudioSink, ConvertRequest, CoreError,
-    EngineManager, SynthRequest, TaskKind,
+    EffectChain, EngineManager, SynthRequest, TaskKind,
 };
 use std::sync::Arc;
 
@@ -52,6 +52,9 @@ async fn synthesize(
     let mut samples: u32 = 1;
     // Stream audio as each sentence is ready (SSE path, single take only).
     let mut stream_audio = false;
+    // Post-processing: an inline chain (JSON) or a saved preset by id.
+    let mut effects_raw: Option<String> = None;
+    let mut effect_preset: Option<String> = None;
     // Raw values for manifest-declared synthesis parameters.
     let mut raw_params: std::collections::BTreeMap<String, String> =
         std::collections::BTreeMap::new();
@@ -130,6 +133,24 @@ async fn synthesize(
                     "1" | "true" | "on" | "yes"
                 );
             }
+            Some("effects") => {
+                let raw = field
+                    .text()
+                    .await
+                    .map_err(|e| ApiError::bad_request(format!("bad effects field: {e}")))?;
+                if !raw.trim().is_empty() {
+                    effects_raw = Some(raw);
+                }
+            }
+            Some("effect_preset") => {
+                let raw = field
+                    .text()
+                    .await
+                    .map_err(|e| ApiError::bad_request(format!("bad effect_preset: {e}")))?;
+                if !raw.trim().is_empty() {
+                    effect_preset = Some(raw.trim().to_string());
+                }
+            }
             Some(other) => {
                 // Anything else is a candidate engine parameter; validated
                 // against the engine's declared parameter list below.
@@ -147,6 +168,13 @@ async fn synthesize(
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())
         .ok_or_else(|| ApiError::bad_request("missing required field: text"))?;
+    // The voice's default chain is resolved before `profile_id` is consumed
+    // below; an explicit chain or preset on the request wins over it.
+    let profile_effect_preset = profile_id
+        .as_deref()
+        .and_then(|id| state.profiles.get(id).ok())
+        .and_then(|(meta, _)| meta.effect_preset);
+
     // A saved voice takes precedence over an ad-hoc upload. Reference audio
     // is optional at the API level: preset/voice-design engines do not need
     // one, and each engine reports what it requires.
@@ -177,6 +205,12 @@ async fn synthesize(
     // Validate all engine parameters against the manifest's list.
     let param_specs = state.manager.parameters(&engine_id)?;
     let params = resolve_params(&param_specs, &raw_params)?;
+    let (chain, chain_name) = resolve_effect_chain(
+        &state,
+        effects_raw.as_deref(),
+        effect_preset.as_deref(),
+        profile_effect_preset.as_deref(),
+    )?;
 
     // The two historical typed fields live in the parameter list too.
     let defaults = state.manager.manifest_defaults(&engine_id)?;
@@ -258,6 +292,8 @@ async fn synthesize(
             speed,
             num_steps,
             params,
+            chain,
+            chain_name,
             samples,
         );
     }
@@ -270,7 +306,10 @@ async fn synthesize(
         == Some("1");
     // Audio streaming needs the SSE path and one take: multiple takes are
     // a variant gallery, and music has no sentence structure to stream.
-    let stream_audio = wants_stream && stream_audio && samples == 1 && task == TaskKind::Tts;
+    // Effects run on the finished clip (reverb tails, whole-clip
+    // normalization), so a chain also turns streaming off.
+    let stream_audio =
+        wants_stream && stream_audio && samples == 1 && task == TaskKind::Tts && chain.is_empty();
     // The `samples` field only has meaning over the streaming/SSE path
     // (multiple WAV frames in one response). A blocking request keeps its
     // single `audio/wav` contract for OpenAI/curl-style callers, so the
@@ -292,32 +331,26 @@ async fn synthesize(
             audio: None,
         };
         let history_engine = engine_id.clone();
-        let Audio {
-            samples,
-            sample_rate,
-            channels,
-        } = tokio::task::spawn_blocking(move || manager.synthesize(&history_engine, &request))
-            .await
-            .map_err(|e| ApiError {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                message: format!("engine task panicked: {e}"),
-            })??;
-
-        let wav = encode_wav_channels(&samples, sample_rate, channels)?;
-        if let Err(e) = history.add_typed(
+        let original =
+            tokio::task::spawn_blocking(move || manager.synthesize(&history_engine, &request))
+                .await
+                .map_err(|e| ApiError {
+                    status: StatusCode::INTERNAL_SERVER_ERROR,
+                    message: format!("engine task panicked: {e}"),
+                })??;
+        let (wav, _, _) = encode_effect_take(
+            history.as_ref(),
+            &chain,
+            chain_name.as_deref(),
+            original,
             &engine_id,
             &engine_name,
             task,
             &engine_kind,
             history_route(&params).as_deref(),
             &text,
-            &wav,
-            sample_rate,
-            channels,
             None,
-        ) {
-            tracing::warn!("history add failed: {e}");
-        }
+        )?;
         return Ok((
             StatusCode::OK,
             [
@@ -373,26 +406,20 @@ async fn synthesize(
                 audio: None,
             };
             match stream_take(&manager, &engine_id, &request, &tx) {
-                Ok(Audio {
-                    samples: audio,
-                    sample_rate,
-                    channels,
-                }) => match encode_wav_channels(&audio, sample_rate, channels) {
-                    Ok(wav) => {
-                        if let Err(e) = history.add_typed(
-                            &engine_id,
-                            &engine_name,
-                            task,
-                            &engine_kind,
-                            route.as_deref(),
-                            &history_text,
-                            &wav,
-                            sample_rate,
-                            channels,
-                            Some((generation, 0)),
-                        ) {
-                            tracing::warn!("history add failed: {e}");
-                        }
+                Ok(original) => match encode_effect_take(
+                    history.as_ref(),
+                    &chain,
+                    chain_name.as_deref(),
+                    original,
+                    &engine_id,
+                    &engine_name,
+                    task,
+                    &engine_kind,
+                    route.as_deref(),
+                    &history_text,
+                    Some((generation, 0)),
+                ) {
+                    Ok((wav, _, channels)) => {
                         let b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
                         let payload = serde_json::json!({ "i": 0, "n": 1, "wav": b64 });
                         let _ = tx.blocking_send(Ok(sse_frame("wav", &payload.to_string())));
@@ -435,28 +462,20 @@ async fn synthesize(
                 audio: None,
             };
             match manager.synthesize(&engine_id, &request) {
-                Ok(Audio {
-                    samples: audio,
-                    sample_rate,
-                    channels,
-                }) => match encode_wav_channels(&audio, sample_rate, channels) {
-                    Ok(wav) => {
-                        // Best-effort: a prune failure must not drop the
-                        // audio the client just generated.
-                        if let Err(e) = history.add_typed(
-                            &engine_id,
-                            &engine_name,
-                            task,
-                            &engine_kind,
-                            route.as_deref(),
-                            &history_text,
-                            &wav,
-                            sample_rate,
-                            channels,
-                            Some((generation.clone(), index)),
-                        ) {
-                            tracing::warn!("history add failed: {e}");
-                        }
+                Ok(original) => match encode_effect_take(
+                    history.as_ref(),
+                    &chain,
+                    chain_name.as_deref(),
+                    original,
+                    &engine_id,
+                    &engine_name,
+                    task,
+                    &engine_kind,
+                    route.as_deref(),
+                    &history_text,
+                    Some((generation.clone(), index)),
+                ) {
+                    Ok((wav, _, channels)) => {
                         produced += 1;
                         last_channels = Some(channels);
                         let b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
@@ -832,6 +851,8 @@ fn start_job(
     speed: f32,
     num_steps: i32,
     params: std::collections::BTreeMap<String, serde_json::Value>,
+    chain: EffectChain,
+    chain_name: Option<String>,
     samples: u32,
 ) -> Result<Response, ApiError> {
     use laverock_core::ProgressEvent;
@@ -899,32 +920,25 @@ fn start_job(
                     return;
                 }
             };
-            let Audio {
-                samples: pcm,
-                sample_rate,
-                channels,
-            } = audio;
-            let wav = match encode_wav_channels(&pcm, sample_rate, channels) {
-                Ok(wav) => wav,
-                Err(e) => {
-                    worker.fail(&e.to_string());
-                    return;
-                }
-            };
-            if let Err(e) = history.add_typed(
+            let (wav, sample_rate, channels) = match encode_effect_take(
+                history.as_ref(),
+                &chain,
+                chain_name.as_deref(),
+                audio,
                 &engine_id,
                 &engine_name,
                 task,
                 &engine_kind,
                 route.as_deref(),
                 &text,
-                &wav,
-                sample_rate,
-                channels,
                 Some((generation.clone(), index)),
             ) {
-                tracing::warn!("history add failed: {e}");
-            }
+                Ok(take) => take,
+                Err(e) => {
+                    worker.fail(&e.to_string());
+                    return;
+                }
+            };
 
             let name = format!("take-{index}.wav");
             let url = match worker.artifact(&name, &wav) {
@@ -1073,9 +1087,111 @@ fn send_audio_frame(
         .is_ok()
 }
 
-/// Parse and range-check raw form fields against the engine's declared
-/// parameter list. Unknown fields are rejected; absent fields take the
-/// manifest defaults.
+/// Resolve the post-processing chain for one synthesis request.
+///
+/// Precedence: an inline chain on the request, then an explicit preset id,
+/// then the saved voice's default preset. A voice that points at a deleted
+/// preset degrades to no chain instead of failing the synthesis.
+fn resolve_effect_chain(
+    state: &AppState,
+    inline: Option<&str>,
+    preset_id: Option<&str>,
+    profile_preset_id: Option<&str>,
+) -> Result<(EffectChain, Option<String>), ApiError> {
+    if let Some(raw) = inline.map(str::trim).filter(|raw| !raw.is_empty()) {
+        let chain: EffectChain = serde_json::from_str(raw)
+            .map_err(|e| ApiError::bad_request(format!("bad effects chain: {e}")))?;
+        chain.validate()?;
+        return Ok((chain, None));
+    }
+    if let Some(id) = preset_id {
+        let preset = state.presets.get(id)?;
+        return Ok((preset.chain, Some(preset.name)));
+    }
+    if let Some(id) = profile_preset_id {
+        match state.presets.get(id) {
+            Ok(preset) => return Ok((preset.chain, Some(preset.name))),
+            Err(e) => tracing::warn!("voice effect preset {id}: {e}"),
+        }
+    }
+    Ok((EffectChain::default(), None))
+}
+
+/// Encode one synthesized take, apply the effect chain and record both
+/// versions in history.
+///
+/// The returned WAV is what the client gets: the processed rendering when
+/// a chain is active, otherwise the untouched synthesis. History always
+/// keeps the original as `audio.wav`, with the processed version stored
+/// alongside it so the UI can offer a revert.
+#[allow(clippy::too_many_arguments)]
+fn encode_effect_take(
+    history: &crate::history::HistoryStore,
+    chain: &EffectChain,
+    chain_name: Option<&str>,
+    original: Audio,
+    engine_id: &str,
+    engine_name: &str,
+    task: TaskKind,
+    engine_kind: &str,
+    route: Option<&str>,
+    text: &str,
+    batch: Option<(String, u32)>,
+) -> Result<(Vec<u8>, i32, u16), CoreError> {
+    let Audio {
+        samples,
+        sample_rate,
+        channels,
+    } = original;
+    let original_wav = encode_wav_channels(&samples, sample_rate, channels)?;
+    let processed = if chain.is_empty() {
+        None
+    } else {
+        let audio = Audio {
+            samples,
+            sample_rate,
+            channels,
+        };
+        Some(chain.apply(&audio)?)
+    };
+    let (out_wav, out_sr, out_ch) = match &processed {
+        Some(audio) => (
+            encode_wav_channels(&audio.samples, audio.sample_rate, audio.channels)?,
+            audio.sample_rate,
+            audio.channels,
+        ),
+        None => (original_wav.clone(), sample_rate, channels),
+    };
+    // Best-effort: a prune failure must not drop the audio the client
+    // just generated.
+    match history.add_typed(
+        engine_id,
+        engine_name,
+        task,
+        engine_kind,
+        route,
+        text,
+        &original_wav,
+        sample_rate,
+        channels,
+        batch,
+    ) {
+        Ok(meta) => {
+            if let Some(audio) = &processed {
+                let processed_wav =
+                    encode_wav_channels(&audio.samples, audio.sample_rate, audio.channels)?;
+                if let Err(e) =
+                    history.attach_processed(&meta.id, &processed_wav, chain, chain_name)
+                {
+                    tracing::warn!("history processed attach failed: {e}");
+                }
+            }
+        }
+        Err(e) => tracing::warn!("history add failed: {e}"),
+    }
+    Ok((out_wav, out_sr, out_ch))
+}
+
 /// The music route to record in history: ACE-Step's `task_route`, or the
 /// Stable Audio source mode when it conditions on an uploaded song.
 /// Speech requests carry neither parameter and record `None`.

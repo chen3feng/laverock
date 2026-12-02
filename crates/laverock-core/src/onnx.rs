@@ -39,17 +39,12 @@ pub fn requested() -> String {
 /// times slower than fp32 on a 2012 Ivy Bridge. Elsewhere — AVX2 x86, Apple
 /// Silicon's NEON — INT8 is the smaller, faster choice.
 pub fn prefer_fp32() -> bool {
-    if requested() != "cpu" {
-        return true;
-    }
+    let accelerated = requested() != "cpu";
     #[cfg(target_arch = "x86_64")]
-    {
-        !std::is_x86_feature_detected!("avx2")
-    }
+    let needs_fp32 = !std::is_x86_feature_detected!("avx2");
     #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
-    }
+    let needs_fp32 = false;
+    accelerated || needs_fp32
 }
 
 /// The model variant an installer should fetch for this machine.

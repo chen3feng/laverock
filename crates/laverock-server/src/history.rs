@@ -57,6 +57,24 @@ pub struct HistoryMeta {
     /// Whether the entry directory also holds timed transcript cues.
     #[serde(default)]
     pub has_segments: bool,
+    /// Whether the entry also holds `processed.wav`, the same clip rendered
+    /// through `effects`. The original `audio.wav` is always kept.
+    #[serde(default)]
+    pub has_processed: bool,
+    /// Chain used for the processed rendering, so the editor can reopen it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects: Option<laverock_core::EffectChain>,
+    /// Display name of the preset the chain came from, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect_preset: Option<String>,
+    /// Size of `processed.wav`; the history budget counts it on top of
+    /// `bytes` (the original).
+    #[serde(default)]
+    pub processed_bytes: u64,
+    /// Duration of the processed rendering. A speed effect changes it, so
+    /// the card shows this when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processed_duration_secs: Option<f32>,
     pub text: String,
     pub duration_secs: f32,
     pub bytes: u64,
@@ -136,6 +154,20 @@ impl HistoryStore {
                         meta.output = "text".to_string();
                     }
                     meta.has_segments = entry.path().join("segments.json").is_file();
+                    // The files are authoritative: a pruned or manually
+                    // deleted processed take must not look available.
+                    let processed = entry.path().join("processed.wav");
+                    meta.has_processed = processed.is_file();
+                    if meta.has_processed {
+                        meta.processed_bytes = fs::metadata(&processed)
+                            .map(|m| m.len())
+                            .unwrap_or(meta.processed_bytes);
+                    } else {
+                        meta.effects = None;
+                        meta.effect_preset = None;
+                        meta.processed_bytes = 0;
+                        meta.processed_duration_secs = None;
+                    }
                     entries.push(meta);
                 }
                 Err(e) => tracing::warn!(
@@ -236,6 +268,11 @@ impl HistoryStore {
             route: route.map(str::to_string),
             input: None,
             has_segments: false,
+            has_processed: false,
+            effects: None,
+            effect_preset: None,
+            processed_bytes: 0,
+            processed_duration_secs: None,
             text: text.chars().take(2000).collect(),
             duration_secs,
             bytes: wav.len() as u64,
@@ -287,6 +324,11 @@ impl HistoryStore {
                 audio: false,
             }),
             has_segments: !segments_bytes.is_empty(),
+            has_processed: false,
+            effects: None,
+            effect_preset: None,
+            processed_bytes: 0,
+            processed_duration_secs: None,
             text: text.chars().take(2000).collect(),
             duration_secs,
             bytes: (text.len() + segments_bytes.len()) as u64,
@@ -346,8 +388,10 @@ impl HistoryStore {
     fn prune_targets(entries: &[HistoryMeta]) -> Vec<String> {
         let mut ordered: Vec<&HistoryMeta> = entries.iter().collect();
         ordered.sort_by_key(|m| m.created_at);
-        let mut by_size: HashMap<String, u64> =
-            ordered.iter().map(|m| (m.id.clone(), m.bytes)).collect();
+        let mut by_size: HashMap<String, u64> = ordered
+            .iter()
+            .map(|m| (m.id.clone(), m.bytes + m.processed_bytes))
+            .collect();
         let mut total: u64 = by_size.values().sum();
         let mut drop = Vec::new();
         let mut i = 0;
@@ -372,6 +416,87 @@ impl HistoryStore {
             return Err(CoreError::NotFound(format!("history {id}")));
         }
         Ok(path)
+    }
+
+    /// The processed rendering of an entry, when one exists.
+    pub fn processed_path(&self, id: &str) -> Result<PathBuf> {
+        if !is_valid_id(id) {
+            return Err(CoreError::NotFound(format!("history {id}")));
+        }
+        let path = self.root.join(id).join("processed.wav");
+        if !path.is_file() {
+            return Err(CoreError::NotFound(format!("history {id}")));
+        }
+        Ok(path)
+    }
+
+    /// Store a post-processed rendering next to the original `audio.wav`.
+    /// The original is never touched, so [`revert_processed`] is just a
+    /// file removal.
+    pub fn attach_processed(
+        &self,
+        id: &str,
+        wav: &[u8],
+        chain: &laverock_core::EffectChain,
+        preset_name: Option<&str>,
+    ) -> Result<HistoryMeta> {
+        if !is_valid_id(id) {
+            return Err(CoreError::NotFound(format!("history {id}")));
+        }
+        let dir = self.root.join(id);
+        if !dir.is_dir() {
+            return Err(CoreError::NotFound(format!("history {id}")));
+        }
+        let duration_secs = decode_wav_bytes(wav, 0)?;
+        // A cached MP3 of the previous rendering must not outlive it.
+        let cached_mp3 = dir.join("processed.mp3");
+        if cached_mp3.is_file() {
+            let _ = fs::remove_file(cached_mp3);
+        }
+        write_atomic(&dir.join("processed.wav"), wav)?;
+        let mut entries = self.entries.lock().expect("history lock");
+        let meta = entries
+            .iter_mut()
+            .find(|m| m.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("history {id}")))?;
+        meta.has_processed = true;
+        meta.effects = Some(chain.clone());
+        meta.effect_preset = preset_name.map(str::to_string);
+        meta.processed_bytes = wav.len() as u64;
+        meta.processed_duration_secs = Some(duration_secs);
+        write_atomic(&dir.join("meta.json"), &serde_json::to_vec_pretty(&meta)?)?;
+        Ok(meta.clone())
+    }
+
+    /// Drop the processed rendering, leaving the original as the only take.
+    pub fn revert_processed(&self, id: &str) -> Result<HistoryMeta> {
+        if !is_valid_id(id) {
+            return Err(CoreError::NotFound(format!("history {id}")));
+        }
+        let dir = self.root.join(id);
+        if !dir.is_dir() {
+            return Err(CoreError::NotFound(format!("history {id}")));
+        }
+        let path = dir.join("processed.wav");
+        if path.is_file() {
+            fs::remove_file(path)?;
+        }
+        let cached_mp3 = dir.join("processed.mp3");
+        if cached_mp3.is_file() {
+            let _ = fs::remove_file(cached_mp3);
+        }
+        let mut entries = self.entries.lock().expect("history lock");
+        let meta = entries
+            .iter_mut()
+            .find(|m| m.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("history {id}")))?;
+        meta.has_processed = false;
+        meta.effects = None;
+        meta.effect_preset = None;
+        meta.processed_bytes = 0;
+        meta.processed_duration_secs = None;
+        write_atomic(&dir.join("meta.json"), &serde_json::to_vec_pretty(&meta)?)?;
+        Ok(meta.clone())
     }
 
     /// The untruncated result text: `text.txt` for a transcript, or the
@@ -820,6 +945,56 @@ mod tests {
         assert_eq!(input.name.as_deref(), Some("source.wav"));
         assert!(reopened.input_path(&entry.id).unwrap().is_file());
         assert!(reopened.audio_path(&entry.id).unwrap().is_file());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn processed_rendering_sits_beside_the_original() {
+        let dir = temp_dir();
+        let store = HistoryStore::open(&dir).unwrap();
+        let meta = store
+            .add_typed(
+                "zipvoice",
+                "ZipVoice",
+                TaskKind::Tts,
+                "speech",
+                None,
+                "你好",
+                &wav_bytes(),
+                24_000,
+                1,
+                None,
+            )
+            .unwrap();
+        // A cached MP3 from an earlier rendering must be invalidated.
+        let cached = dir.join("history").join(&meta.id).join("processed.mp3");
+        fs::write(&cached, b"stale").unwrap();
+
+        let chain = laverock_core::EffectChain {
+            effects: vec![laverock_core::Effect::Gain { gain_db: 6.0 }],
+        };
+        let updated = store
+            .attach_processed(&meta.id, &wav_bytes(), &chain, Some("Warm"))
+            .unwrap();
+        assert!(updated.has_processed);
+        assert_eq!(updated.effect_preset.as_deref(), Some("Warm"));
+        assert_eq!(updated.effects.as_ref(), Some(&chain));
+        assert!(store.processed_path(&meta.id).unwrap().is_file());
+        assert!(!cached.exists());
+        // The untouched original is still there.
+        assert!(store.audio_path(&meta.id).unwrap().is_file());
+
+        // A reopen notices the processed file without its metadata saying so.
+        let reopened = HistoryStore::open(&dir).unwrap();
+        let listed = reopened.list(None, None).into_iter().next().unwrap();
+        assert!(listed.has_processed);
+
+        let reverted = store.revert_processed(&meta.id).unwrap();
+        assert!(!reverted.has_processed);
+        assert!(reverted.effects.is_none());
+        assert!(store.processed_path(&meta.id).is_err());
+        assert!(store.audio_path(&meta.id).unwrap().is_file());
 
         let _ = fs::remove_dir_all(&dir);
     }

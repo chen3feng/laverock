@@ -88,6 +88,34 @@
   </div>
 </div>
 
+<div class="overlay" id="effectOverlay">
+  <div class="card effect-dialog">
+    <h1 id="effectTitle" style="font-size:18px;margin:0 0 8px"></h1>
+    <p class="hint" id="effectHint" style="margin:0 0 10px"></p>
+    <div class="prompt-box">
+      <select id="effectPresetSelect" style="flex:1"></select>
+      <button class="ghost" id="effectPresetDelete" type="button" data-i18n="effects.deletePreset">删除预设</button>
+    </div>
+    <div id="effectRows"></div>
+    <div class="prompt-box" style="margin-top:12px">
+      <select id="effectAddSelect" style="flex:1"></select>
+      <button class="ghost" id="effectAddBtn" type="button" data-i18n="effects.add">添加效果</button>
+    </div>
+    <div class="prompt-box" style="margin-top:12px">
+      <input type="text" id="effectPresetName" style="flex:1" />
+      <button class="ghost" id="effectPresetSave" type="button" data-i18n="effects.saveAs">保存为预设</button>
+    </div>
+    <div class="hint" id="effectSaveHint"></div>
+    <div class="actions" style="margin-top:16px;justify-content:space-between">
+      <button class="ghost" id="effectReset" type="button" data-i18n="effects.reset">清空</button>
+      <span style="display:flex;gap:8px">
+        <button class="ghost" id="effectClose" type="button" data-i18n="effects.close">关闭</button>
+        <button id="effectApply" type="button" data-i18n="effects.apply">应用</button>
+      </span>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast" hidden></div>
 
 <template id="captureTpl">

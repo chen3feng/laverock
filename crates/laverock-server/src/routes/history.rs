@@ -63,6 +63,10 @@ async fn clear_history(State(state): State<AppState>) -> Result<StatusCode, ApiE
 struct AudioQuery {
     #[serde(default)]
     format: Option<String>,
+    /// `original` asks for the untouched synthesis; the default is the
+    /// processed rendering when the entry has one.
+    #[serde(default)]
+    variant: Option<String>,
 }
 
 async fn history_audio(
@@ -70,7 +74,20 @@ async fn history_audio(
     Path(id): Path<String>,
     Query(query): Query<AudioQuery>,
 ) -> Result<Response, ApiError> {
-    let wav_path = state.history.audio_path(&id)?;
+    let original = query.variant.as_deref() == Some("original");
+    let wav_path = if original {
+        state.history.audio_path(&id)?
+    } else {
+        state
+            .history
+            .processed_path(&id)
+            .or_else(|_| state.history.audio_path(&id))?
+    };
+    let suffix = if wav_path.file_name().and_then(|n| n.to_str()) == Some("processed.wav") {
+        "-processed"
+    } else {
+        ""
+    };
     if query.format.as_deref() != Some("mp3") {
         let bytes = tokio::fs::read(&wav_path).await?;
         return Ok((
@@ -79,7 +96,7 @@ async fn history_audio(
                 (header::CONTENT_TYPE, "audio/wav".to_string()),
                 (
                     header::CONTENT_DISPOSITION,
-                    format!("attachment; filename=\"laverock-{id}.wav\""),
+                    format!("attachment; filename=\"laverock-{id}{suffix}.wav\""),
                 ),
             ],
             bytes,
@@ -88,7 +105,12 @@ async fn history_audio(
     }
 
     // Encode once and cache next to the WAV (history audio is immutable).
-    let mp3_path = wav_path.with_file_name("audio.mp3");
+    let mp3_name = if suffix.is_empty() {
+        "audio.mp3"
+    } else {
+        "processed.mp3"
+    };
+    let mp3_path = wav_path.with_file_name(mp3_name);
     let bytes = if mp3_path.is_file() {
         tokio::fs::read(&mp3_path).await?
     } else {
@@ -110,7 +132,7 @@ async fn history_audio(
             (header::CONTENT_TYPE, "audio/mpeg".to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"laverock-{id}.mp3\""),
+                format!("attachment; filename=\"laverock-{id}{suffix}.mp3\""),
             ),
         ],
         bytes,

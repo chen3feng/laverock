@@ -208,6 +208,14 @@ function buildHistoryTake(host, h, engineName, variantLabel, onDeleted) {
   task.className = 'chip';
   task.textContent = taskLabel(taskOf(h));
   meta.appendChild(task);
+  // A processed entry keeps its original; the chip names the preset when
+  // one was used, so the two renditions are easy to tell apart.
+  if (h.has_processed) {
+    const fx = document.createElement('span');
+    fx.className = 'chip';
+    fx.textContent = h.effect_preset || t('effects.history.processed');
+    meta.appendChild(fx);
+  }
   // Editing routes are the interesting part of a music entry; the default
   // text-to-music route adds nothing beyond the "Music" chip.
   if (h.route && h.route !== 'text2music') {
@@ -232,9 +240,14 @@ function buildHistoryTake(host, h, engineName, variantLabel, onDeleted) {
   }
   const when = document.createElement('span');
   when.className = 'hint';
+  // A speed effect changes the length, so show the processed duration
+  // next to the original when the two differ.
+  const processedDur = h.has_processed && h.processed_duration_secs != null
+    ? ` → ${fmtDur(h.processed_duration_secs)}`
+    : '';
   when.textContent =
     new Date(h.created_at * 1000).toLocaleString(dateLocale(), { hour12: false }) +
-    ` · ${fmtDur(h.duration_secs)} · ${fmtBytes(h.bytes)}`;
+    ` · ${fmtDur(h.duration_secs)}${processedDur} · ${fmtBytes(h.bytes)}`;
   meta.appendChild(when);
 
   // Text results (transcripts) get an editable card instead of a player.
@@ -316,17 +329,56 @@ function buildHistoryAudioRow(h, onDeleted) {
   const row = document.createElement('div');
   row.className = 'hist-row';
 
-  // Voice conversion keeps its source clip, so show both sides.
+  // Voice conversion keeps its source clip, so show both sides. A
+  // processed entry likewise keeps its original, so both are playable.
   const hasSource = !!(h.input && h.input.audio);
   if (hasSource) {
     row.append(
       historyPlayer(t('history.source'), `/api/history/${id}/input`),
       historyPlayer(t('history.converted'), `/api/history/${id}/audio`),
     );
+  } else if (h.has_processed) {
+    row.append(
+      historyPlayer(t('effects.original'), `/api/history/${id}/audio?variant=original`),
+      historyPlayer(t('effects.processed'), `/api/history/${id}/audio`),
+    );
   } else {
     const player = historyPlayer('', `/api/history/${id}/audio`);
     player.style.flex = '1';
     row.appendChild(player);
+  }
+
+  // Post-processing is available on every audio entry; the editor starts
+  // from the chain already applied, if any.
+  const fx = document.createElement('button');
+  fx.type = 'button';
+  fx.className = 'ghost small';
+  fx.textContent = t('effects.history.edit');
+  fx.onclick = () => openEffectEditor({ history: h });
+  row.appendChild(fx);
+
+  if (h.has_processed) {
+    const revert = document.createElement('button');
+    revert.type = 'button';
+    revert.className = 'ghost small';
+    revert.textContent = t('effects.history.revert');
+    revert.onclick = async () => {
+      const yes = await confirmAction(
+        t('effects.history.revertConfirm'),
+        { title: t('effects.history.revert'), okText: t('effects.history.revert') },
+      );
+      if (!yes) return;
+      revert.disabled = true;
+      try {
+        await api(`/api/history/${id}/effects`, { method: 'DELETE' });
+        toast(t('effects.history.reverted'));
+        refreshHistoryViews(taskOf(h));
+      } catch (e) {
+        revert.disabled = false;
+        toast((t('effects.applyFailed')) + e.message, true);
+      }
+    };
+    row.appendChild(revert);
   }
 
   const dl = document.createElement('a');
