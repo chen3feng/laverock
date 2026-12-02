@@ -7,6 +7,7 @@
 mod audio;
 mod audiocpp;
 mod chatterbox;
+mod effects;
 mod enhance;
 pub mod i18n;
 mod kokoro;
@@ -28,6 +29,9 @@ pub use audio::{
     cap_silences, decode_wav, decode_wav_channels, encode_wav, encode_wav_channels, resample_mono,
     silence_profile, trim_reference, trim_silence, trim_trailing_low_level, SilenceProfile,
     VOXCPM2_MAX_REFERENCE_SECS,
+};
+pub use effects::{
+    catalog as effect_catalog, Effect, EffectChain, EffectDef, EffectParamDef, MAX_EFFECTS,
 };
 pub use enhance::{
     EnhanceMode, Enhancer, StemMode, StemRun, Stems, DENOISE_MODELS, ENHANCE_DIR, SEPARATION_MODEL,

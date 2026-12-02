@@ -26,4 +26,7 @@ function syncProfileUI() {
   $('profilehint').textContent = p
     ? t('ui.using_voice', { name: p.name, transcript: p.prompt_text })
     : t('profilehint.default');
+  // The voice may carry a default effect chain; the summary and the
+  // streaming switch both depend on it.
+  if (typeof renderSynthEffectSummary === 'function') renderSynthEffectSummary();
 }

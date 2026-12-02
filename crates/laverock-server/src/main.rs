@@ -28,6 +28,7 @@ mod jobs;
 mod media;
 mod models;
 mod openai_compat;
+mod presets;
 mod profiles;
 mod projects;
 mod proxy;
@@ -43,6 +44,7 @@ pub(crate) use routes::AppState;
 
 use laverock_core::EngineManager;
 use models::ModelService;
+use presets::PresetStore;
 use profiles::ProfileStore;
 use remote::{LanCmd, RemoteState};
 use settings::SettingsStore;
@@ -124,6 +126,7 @@ async fn main() {
         tracing::info!("migrated {migrated} saved voices into the recording library");
     }
     let history = Arc::new(history::HistoryStore::open(&data_dir).expect("open history"));
+    let presets = Arc::new(PresetStore::open(&data_dir).expect("open effect presets"));
     let projects = Arc::new(
         projects::ProjectStore::open(std::path::Path::new(&data_dir)).expect("open projects dir"),
     );
@@ -153,6 +156,7 @@ async fn main() {
     let state = AppState {
         manager,
         profiles,
+        presets,
         history,
         projects,
         remote: remote.clone(),

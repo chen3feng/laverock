@@ -8,6 +8,7 @@
 pub(crate) mod audio;
 pub(crate) mod captures;
 pub(crate) mod core;
+pub(crate) mod effects;
 pub(crate) mod history;
 pub(crate) mod jobs;
 pub(crate) mod models;
@@ -35,6 +36,7 @@ use crate::{
     history::HistoryStore,
     jobs::JobStore,
     models::ModelService,
+    presets::PresetStore,
     profiles::ProfileStore,
     projects::ProjectStore,
     remote::{LanCmd, RemoteState},
@@ -45,6 +47,7 @@ use crate::{
 pub(crate) struct AppState {
     pub(crate) manager: Arc<EngineManager>,
     pub(crate) profiles: Arc<ProfileStore>,
+    pub(crate) presets: Arc<PresetStore>,
     pub(crate) projects: Arc<ProjectStore>,
     pub(crate) history: Arc<HistoryStore>,
     pub(crate) remote: Arc<RemoteState>,
@@ -269,6 +272,7 @@ pub(crate) fn is_loopback(peer: &SocketAddr) -> bool {
 pub(crate) fn router(state: AppState) -> Router {
     Router::new()
         .merge(core::router())
+        .merge(effects::router())
         .merge(synth::router())
         .merge(profiles::router())
         .merge(captures::router())

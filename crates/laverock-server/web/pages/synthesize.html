@@ -56,6 +56,16 @@
         <div class="hint" data-i18n="synth.samples_hint">一次生成多段候选项逐一试听，选中满意的再下载。</div>
       </div>
 
+      <div class="card" id="effectCard">
+        <label for="effectPreset" data-i18n="effects.title">后期效果</label>
+        <div class="prompt-box">
+          <select id="effectPreset" style="flex:1"></select>
+          <button class="ghost" id="effectEdit" type="button" data-i18n="effects.edit">编辑效果</button>
+        </div>
+        <div class="hint" id="effectSummary"></div>
+        <div class="hint" data-i18n="effects.chainHint">效果按顺序作用于完整音频；启用效果时不支持边生成边播放。</div>
+      </div>
+
       <div class="card">
         <label class="switch">
           <input type="checkbox" id="streamAudio" />

@@ -73,6 +73,10 @@ pub struct ProfileMeta {
     /// recording library existed, until it is migrated).
     #[serde(default)]
     pub captures: Vec<String>,
+    /// Effect preset id applied by default when this voice is synthesized
+    /// without an explicit chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect_preset: Option<String>,
 }
 
 /// A saved voice plus facts the library view needs without downloading
@@ -331,6 +335,7 @@ impl ProfileStore {
             created_at,
             reference: Some(facts),
             captures,
+            effect_preset: None,
         };
 
         // Write the manifest last and atomically: a profile directory
@@ -806,6 +811,19 @@ impl ProfileStore {
         self.clear_reference_cache();
         Ok(meta)
     }
+
+    /// Bind a voice to a default effect preset, or clear the binding.
+    pub fn set_effect_preset(&self, id: &str, preset: Option<&str>) -> Result<ProfileMeta> {
+        let dir = self.dir(id)?;
+        let mut meta = self.meta(id)?;
+        meta.effect_preset = preset.map(str::to_string);
+        write_atomic(
+            &dir.join("profile.json"),
+            &serde_json::to_vec_pretty(&meta)?,
+        )?;
+        Ok(meta)
+    }
+
     pub fn delete(&self, id: &str) -> Result<()> {
         let dir = self.dir(id)?;
         fs::remove_dir_all(dir)?;

@@ -63,7 +63,7 @@ async function boot() {
     for (const p of PAGES) $('page-' + p).classList.toggle('active', p === currentPage());
     return;
   }
-  await Promise.all([loadEngines(), loadProfiles()]);
+  await Promise.all([loadEngines(), loadProfiles(), loadEffects()]);
   await restoreSynthDraft();
   restoreMusicDraft();
   restoreConvertDraft();

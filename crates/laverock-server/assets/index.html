@@ -362,6 +362,22 @@
     .hist-compare { min-width: 0; width: 100%; }
   }
 
+  /* ---------- effects ---------- */
+  .overlay .card.effect-dialog { width: min(620px, 100%); max-height: 86vh; overflow: auto; }
+  .effect-row {
+    border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 12px; margin-top: 10px; background: var(--panel2);
+  }
+  .effect-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .effect-tools { display: flex; gap: 4px; }
+  .effect-tool { padding: 2px 8px; line-height: 1.3; }
+  .effect-params {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px; margin-top: 8px;
+  }
+  .effect-params label { font-size: 12px; }
+  .effect-params input[type="range"] { flex: 1; min-width: 0; }
+
   /* ---------- overlay / toast ---------- */
   .overlay { position: fixed; inset: 0; background: rgba(8, 9, 12, .94);
     display: none; place-items: center; z-index: 50; padding: 20px; }
@@ -528,6 +544,16 @@
           <button class="ghost" id="samplesPlus" type="button">＋</button>
         </div>
         <div class="hint" data-i18n="synth.samples_hint">一次生成多段候选项逐一试听，选中满意的再下载。</div>
+      </div>
+
+      <div class="card" id="effectCard">
+        <label for="effectPreset" data-i18n="effects.title">后期效果</label>
+        <div class="prompt-box">
+          <select id="effectPreset" style="flex:1"></select>
+          <button class="ghost" id="effectEdit" type="button" data-i18n="effects.edit">编辑效果</button>
+        </div>
+        <div class="hint" id="effectSummary"></div>
+        <div class="hint" data-i18n="effects.chainHint">效果按顺序作用于完整音频；启用效果时不支持边生成边播放。</div>
       </div>
 
       <div class="card">
@@ -1090,6 +1116,34 @@
   </div>
 </div>
 
+<div class="overlay" id="effectOverlay">
+  <div class="card effect-dialog">
+    <h1 id="effectTitle" style="font-size:18px;margin:0 0 8px"></h1>
+    <p class="hint" id="effectHint" style="margin:0 0 10px"></p>
+    <div class="prompt-box">
+      <select id="effectPresetSelect" style="flex:1"></select>
+      <button class="ghost" id="effectPresetDelete" type="button" data-i18n="effects.deletePreset">删除预设</button>
+    </div>
+    <div id="effectRows"></div>
+    <div class="prompt-box" style="margin-top:12px">
+      <select id="effectAddSelect" style="flex:1"></select>
+      <button class="ghost" id="effectAddBtn" type="button" data-i18n="effects.add">添加效果</button>
+    </div>
+    <div class="prompt-box" style="margin-top:12px">
+      <input type="text" id="effectPresetName" style="flex:1" />
+      <button class="ghost" id="effectPresetSave" type="button" data-i18n="effects.saveAs">保存为预设</button>
+    </div>
+    <div class="hint" id="effectSaveHint"></div>
+    <div class="actions" style="margin-top:16px;justify-content:space-between">
+      <button class="ghost" id="effectReset" type="button" data-i18n="effects.reset">清空</button>
+      <span style="display:flex;gap:8px">
+        <button class="ghost" id="effectClose" type="button" data-i18n="effects.close">关闭</button>
+        <button id="effectApply" type="button" data-i18n="effects.apply">应用</button>
+      </span>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast" hidden></div>
 
 <template id="captureTpl">
@@ -1180,6 +1234,161 @@ addI18n({
     'synth.stream_audio_hint': 'Start playing once the first sentence is ready; applies to a single take.',
     'synth.stop_stream': 'Stop playing',
     'synth.stopped': 'Stopped',
+  },
+});
+
+addI18n({
+  zh: {
+    'effects.title': '后期效果',
+    'effects.sub': '合成后依次处理：去静音、淡入淡出、响度、压缩、均衡、混响与变速。',
+    'effects.none': '不使用效果',
+    'effects.preset': '预设',
+    'effects.preset.none': '无预设（自定义）',
+    'effects.edit': '编辑效果',
+    'effects.add': '添加效果',
+    'effects.add.ph': '选择要添加的效果',
+    'effects.empty': '还没有添加效果。生成结果将保持引擎原始输出。',
+    'effects.summary': '{n} 个效果',
+    'effects.custom': '自定义',
+    'effects.chainHint': '效果按顺序作用于完整音频；启用效果时不支持边生成边播放。',
+    'effects.presetHint': '保存为预设后可在声音和历史记录中复用。',
+    'effects.name.ph': '预设名称，例如：播客',
+    'effects.saveAs': '保存为预设',
+    'effects.update': '更新预设',
+    'effects.deletePreset': '删除预设',
+    'effects.deleteConfirm': '删除预设「{name}」？',
+    'effects.reset': '清空',
+    'effects.apply': '应用',
+    'effects.close': '关闭',
+    'effects.moveUp': '上移',
+    'effects.moveDown': '下移',
+    'effects.remove': '移除',
+    'effects.saved': '已保存预设「{name}」',
+    'effects.updated': '已更新预设「{name}」',
+    'effects.deleted': '已删除预设「{name}」',
+    'effects.saveFailed': '保存失败：',
+    'effects.needName': '请先填写预设名称',
+    'effects.max': '一条效果链最多 {n} 个效果',
+    'effects.applied': '已应用效果',
+    'effects.applyFailed': '应用效果失败：',
+    'effects.voiceDefault': '默认效果链',
+    'effects.voiceDefault.none': '无（保持引擎原始输出）',
+    'effects.history.edit': '调整效果',
+    'effects.history.revert': '恢复原始',
+    'effects.history.revertConfirm': '移除此条记录的效果处理并恢复原始音频？',
+    'effects.history.reverted': '已恢复原始音频',
+    'effects.history.processed': '已处理',
+    'effects.original': '原始',
+    'effects.processed': '处理后',
+    'effects.trim': '去除首尾静音',
+    'effects.trim.hint': '裁掉开头和结尾的静音，保留少量余量。',
+    'effects.fade': '淡入淡出',
+    'effects.fade.hint': '在开头和结尾加入线性淡化。',
+    'effects.normalize': '响度归一',
+    'effects.normalize.hint': '把整段音频的峰值调整到目标电平。',
+    'effects.gain': '增益',
+    'effects.gain.hint': '整体提升或降低音量。',
+    'effects.compressor': '压缩器',
+    'effects.compressor.hint': '压低过响的部分，让整体更平稳。',
+    'effects.eq': '三段均衡',
+    'effects.eq.hint': '分别调整低频、中频和高频。',
+    'effects.reverb': '混响',
+    'effects.reverb.hint': '加入短混响尾音，让声音更有空间感。',
+    'effects.speed': '变速',
+    'effects.speed.hint': '改变语速而不改变音高。',
+    'effects.param.keep_seconds': '保留静音',
+    'effects.param.fade_in': '淡入',
+    'effects.param.fade_out': '淡出',
+    'effects.param.peak_db': '目标峰值',
+    'effects.param.gain_db': '增益',
+    'effects.param.threshold_db': '阈值',
+    'effects.param.ratio': '压缩比',
+    'effects.param.attack_ms': '启动时间',
+    'effects.param.release_ms': '释放时间',
+    'effects.param.makeup_db': '补偿增益',
+    'effects.param.low_db': '低频',
+    'effects.param.mid_db': '中频',
+    'effects.param.high_db': '高频',
+    'effects.param.mix': '混响比例',
+    'effects.param.decay_secs': '衰减时间',
+    'effects.param.pre_delay_ms': '预延迟',
+    'effects.param.factor': '速度倍数',
+  },
+  en: {
+    'effects.title': 'Post-processing',
+    'effects.sub': 'Process each result in order: trim, fade, loudness, compression, EQ, reverb and speed.',
+    'effects.none': 'No effects',
+    'effects.preset': 'Preset',
+    'effects.preset.none': 'No preset (custom)',
+    'effects.edit': 'Edit effects',
+    'effects.add': 'Add effect',
+    'effects.add.ph': 'Choose an effect to add',
+    'effects.empty': 'No effects yet. Results stay exactly as the engine produced them.',
+    'effects.summary': '{n} effects',
+    'effects.custom': 'Custom',
+    'effects.chainHint': 'Effects run on the finished clip, so live sentence-by-sentence playback is unavailable while a chain is active.',
+    'effects.presetHint': 'Save a chain as a preset to reuse it on voices and history entries.',
+    'effects.name.ph': 'Preset name, e.g. Podcast',
+    'effects.saveAs': 'Save as preset',
+    'effects.update': 'Update preset',
+    'effects.deletePreset': 'Delete preset',
+    'effects.deleteConfirm': 'Delete the preset “{name}”?',
+    'effects.reset': 'Clear',
+    'effects.apply': 'Apply',
+    'effects.close': 'Close',
+    'effects.moveUp': 'Move up',
+    'effects.moveDown': 'Move down',
+    'effects.remove': 'Remove',
+    'effects.saved': 'Saved preset “{name}”',
+    'effects.updated': 'Updated preset “{name}”',
+    'effects.deleted': 'Deleted preset “{name}”',
+    'effects.saveFailed': 'Could not save: ',
+    'effects.needName': 'Give the preset a name first',
+    'effects.max': 'A chain can hold at most {n} effects',
+    'effects.applied': 'Effects applied',
+    'effects.applyFailed': 'Could not apply effects: ',
+    'effects.voiceDefault': 'Default effect chain',
+    'effects.voiceDefault.none': 'None (keep the raw engine output)',
+    'effects.history.edit': 'Adjust effects',
+    'effects.history.revert': 'Revert to original',
+    'effects.history.revertConfirm': 'Remove the effect processing from this entry and restore the original audio?',
+    'effects.history.reverted': 'Restored the original audio',
+    'effects.history.processed': 'Processed',
+    'effects.original': 'Original',
+    'effects.processed': 'Processed',
+    'effects.trim': 'Trim silence',
+    'effects.trim.hint': 'Cut leading and trailing silence, keeping a small margin.',
+    'effects.fade': 'Fade in/out',
+    'effects.fade.hint': 'Apply a linear fade at the start and end.',
+    'effects.normalize': 'Normalize',
+    'effects.normalize.hint': 'Scale the whole clip so its peak hits the target level.',
+    'effects.gain': 'Gain',
+    'effects.gain.hint': 'Raise or lower the overall volume.',
+    'effects.compressor': 'Compressor',
+    'effects.compressor.hint': 'Tame loud passages so the level stays even.',
+    'effects.eq': '3-band EQ',
+    'effects.eq.hint': 'Shape the low, mid and high bands.',
+    'effects.reverb': 'Reverb',
+    'effects.reverb.hint': 'Add a short reverb tail for a sense of space.',
+    'effects.speed': 'Speed',
+    'effects.speed.hint': 'Change the speaking rate without changing pitch.',
+    'effects.param.keep_seconds': 'Keep silence',
+    'effects.param.fade_in': 'Fade in',
+    'effects.param.fade_out': 'Fade out',
+    'effects.param.peak_db': 'Target peak',
+    'effects.param.gain_db': 'Gain',
+    'effects.param.threshold_db': 'Threshold',
+    'effects.param.ratio': 'Ratio',
+    'effects.param.attack_ms': 'Attack',
+    'effects.param.release_ms': 'Release',
+    'effects.param.makeup_db': 'Makeup gain',
+    'effects.param.low_db': 'Low',
+    'effects.param.mid_db': 'Mid',
+    'effects.param.high_db': 'High',
+    'effects.param.mix': 'Mix',
+    'effects.param.decay_secs': 'Decay',
+    'effects.param.pre_delay_ms': 'Pre-delay',
+    'effects.param.factor': 'Speed factor',
   },
 });
 
@@ -2324,7 +2533,7 @@ async function setLanguage(next, { persist = true } = {}) {
   fillPreset($('hfPreset'), HF_PRESETS);
   fillPreset($('pipPreset'), PIP_PRESETS);
   syncProxyMode();
-  await Promise.all([loadEngines(), loadProfiles(), loadCaptures(), loadSettingsPage(), loadToolsPage(), loadProjects()]);
+  await Promise.all([loadEngines(), loadProfiles(), loadCaptures(), loadSettingsPage(), loadToolsPage(), loadProjects(), loadEffects()]);
   renderHistory();
   if (currentPage() === 'transcribe') {
     syncTranscribePage();
@@ -3622,6 +3831,413 @@ $('newCaptureSave').onclick = saveCapture;
 $('dedupeCapturesBtn').onclick = dedupeCaptures;
 $('capturesToVoice').onclick = capturesToVoice;
 
+// ---------------------------------------------------------------- effects
+//
+// Post-processing chain editor. The catalog (effect kinds, parameter
+// ranges, labels) comes from the server so the UI and the validator share
+// one source of truth. Chains are plain JSON arrays, which is exactly what
+// the synthesis endpoint and the preset API accept.
+
+let effectCatalog = [];
+let effectPresets = [];
+// Chain applied to the next synthesis request. Empty means "send nothing";
+// the server then falls back to the selected voice's default preset.
+let synthChain = [];
+let synthPresetId = '';
+
+// State of the open editor.
+let editorChain = [];
+let editorPresetId = '';
+let editorHistoryId = null;
+let editorHistoryTask = null;
+
+const MAX_EFFECTS = 16;
+
+function effectDef(kind) {
+  return effectCatalog.find((d) => d.kind === kind) || null;
+}
+
+function effectLabel(kind) {
+  const def = effectDef(kind);
+  return def ? t(def.label_key) : kind;
+}
+
+function defaultEffect(kind) {
+  const def = effectDef(kind);
+  const effect = { type: kind };
+  if (def) for (const p of def.params) effect[p.name] = p.default;
+  return effect;
+}
+
+function cloneChain(chain) {
+  return (chain && chain.effects ? chain.effects : []).map((e) => ({ ...e }));
+}
+
+function presetById(id) {
+  return effectPresets.find((p) => p.id === id) || null;
+}
+
+function effectPresetLabel(id) {
+  const preset = presetById(id);
+  return preset ? preset.name : '';
+}
+
+function chainSummary(chain) {
+  if (!chain || !chain.length) return t('effects.none');
+  const labels = chain.slice(0, 3).map((e) => effectLabel(e.type));
+  const rest = chain.length - labels.length;
+  return labels.join(' · ') + (rest > 0 ? ` · +${rest}` : '');
+}
+
+async function loadEffects() {
+  try {
+    const d = await api('/api/effects');
+    effectCatalog = d.catalog || [];
+    effectPresets = d.presets || [];
+  } catch (_) {
+    return;
+  }
+  fillEffectSelects();
+  renderSynthEffectSummary();
+  if (typeof renderVoices === 'function' && profiles.length) renderVoices();
+}
+
+function effectOption(value, label) {
+  const o = document.createElement('option');
+  o.value = value;
+  o.textContent = label;
+  return o;
+}
+
+function fillPresetSelect(sel, current) {
+  if (!sel) return;
+  sel.innerHTML = '';
+  sel.appendChild(effectOption('', t('effects.preset.none')));
+  for (const p of effectPresets) sel.appendChild(effectOption(p.id, p.name));
+  sel.value = effectPresets.some((p) => p.id === current) ? current : '';
+}
+
+function fillEffectSelects() {
+  fillPresetSelect($('effectPreset'), synthPresetId);
+  fillPresetSelect($('effectPresetSelect'), editorPresetId);
+  const add = $('effectAddSelect');
+  if (add) {
+    const current = add.value;
+    add.innerHTML = '';
+    for (const def of effectCatalog) add.appendChild(effectOption(def.kind, t(def.label_key)));
+    if (effectCatalog.some((d) => d.kind === current)) add.value = current;
+  }
+  $('effectPresetDelete').disabled = !editorPresetId;
+}
+
+// The chain the next synthesis will actually use: the explicit chain, or
+// the selected voice's default preset.
+function voiceDefaultPreset() {
+  const p = typeof selectedProfile === 'function' ? selectedProfile() : null;
+  return p && p.effect_preset ? presetById(p.effect_preset) : null;
+}
+
+function synthChainActive() {
+  return synthChain.length > 0 || !!voiceDefaultPreset();
+}
+
+function renderSynthEffectSummary() {
+  const el = $('effectSummary');
+  if (!el) return;
+  if (synthChain.length) {
+    const preset = synthPresetId ? presetById(synthPresetId) : null;
+    el.textContent = preset ? preset.name : chainSummary(synthChain);
+  } else {
+    const preset = voiceDefaultPreset();
+    el.textContent = preset
+      ? `${t('effects.voiceDefault')}: ${preset.name}`
+      : t('effects.none');
+  }
+  // Effects run on the finished clip, so the sentence-streaming player
+  // cannot be used while a chain is active.
+  const stream = $('streamAudio');
+  if (stream) {
+    stream.disabled = synthChainActive();
+    if (stream.disabled) stream.checked = false;
+  }
+}
+
+$('effectPreset').onchange = () => {
+  synthPresetId = $('effectPreset').value;
+  const preset = presetById(synthPresetId);
+  synthChain = preset ? cloneChain(preset.chain) : [];
+  renderSynthEffectSummary();
+  if (typeof saveDraft === 'function') saveDraft();
+};
+
+$('effectEdit').onclick = () => openEffectEditor();
+
+// ---------------------------------------------------------------- editor
+
+function openEffectEditor({ history = null } = {}) {
+  if (history) {
+    editorHistoryId = history.id;
+    editorHistoryTask = taskOf(history);
+    editorChain = cloneChain(history.effects);
+    editorPresetId = '';
+    $('effectPresetName').value = history.effect_preset || '';
+    $('effectTitle').textContent = t('effects.history.edit');
+    $('effectApply').textContent = t('effects.apply');
+  } else {
+    editorHistoryId = null;
+    editorHistoryTask = null;
+    editorChain = synthChain.map((e) => ({ ...e }));
+    editorPresetId = synthPresetId;
+    $('effectPresetName').value = presetById(editorPresetId)?.name || '';
+    $('effectTitle').textContent = t('effects.edit');
+    $('effectApply').textContent = t('effects.apply');
+  }
+  $('effectHint').textContent = t('effects.chainHint');
+  $('effectSaveHint').textContent = t('effects.presetHint');
+  $('effectPresetName').placeholder = t('effects.name.ph');
+  $('effectAddBtn').textContent = t('effects.add');
+  $('effectPresetSave').textContent = t('effects.saveAs');
+  $('effectPresetDelete').textContent = t('effects.deletePreset');
+  $('effectReset').textContent = t('effects.reset');
+  $('effectClose').textContent = t('effects.close');
+  fillEffectSelects();
+  $('effectPresetSelect').value = editorPresetId;
+  renderEffectRows();
+  $('effectOverlay').classList.add('show');
+}
+
+function closeEffectEditor() {
+  $('effectOverlay').classList.remove('show');
+  editorHistoryId = null;
+  editorHistoryTask = null;
+}
+
+function renderEffectRows() {
+  const host = $('effectRows');
+  host.innerHTML = '';
+  if (!editorChain.length) {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.textContent = t('effects.empty');
+    host.appendChild(p);
+    return;
+  }
+  editorChain.forEach((effect, index) => {
+    const def = effectDef(effect.type);
+    if (!def) return;
+    const row = document.createElement('div');
+    row.className = 'effect-row';
+
+    const head = document.createElement('div');
+    head.className = 'effect-head';
+    const title = document.createElement('b');
+    title.textContent = effectLabel(effect.type);
+    head.appendChild(title);
+    const tools = document.createElement('span');
+    tools.className = 'effect-tools';
+    tools.appendChild(effectTool('↑', t('effects.moveUp'), index === 0, () => {
+      [editorChain[index - 1], editorChain[index]] = [editorChain[index], editorChain[index - 1]];
+      renderEffectRows();
+    }));
+    tools.appendChild(effectTool('↓', t('effects.moveDown'), index === editorChain.length - 1, () => {
+      [editorChain[index + 1], editorChain[index]] = [editorChain[index], editorChain[index + 1]];
+      renderEffectRows();
+    }));
+    tools.appendChild(effectTool('×', t('effects.remove'), false, () => {
+      editorChain.splice(index, 1);
+      renderEffectRows();
+    }));
+    head.appendChild(tools);
+    row.appendChild(head);
+
+    const grid = document.createElement('div');
+    grid.className = 'effect-params';
+    for (const spec of def.params) grid.appendChild(effectParamControl(effect, spec));
+    row.appendChild(grid);
+    host.appendChild(row);
+  });
+}
+
+function effectTool(text, title, disabled, onClick) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'ghost small effect-tool';
+  btn.textContent = text;
+  btn.title = title;
+  btn.disabled = disabled;
+  btn.onclick = onClick;
+  return btn;
+}
+
+function effectParamControl(effect, spec) {
+  const box = document.createElement('div');
+  const label = document.createElement('label');
+  label.textContent = t(spec.label_key);
+  const row = document.createElement('div');
+  row.className = 'prompt-box';
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.min = String(spec.min);
+  input.max = String(spec.max);
+  input.step = String(spec.step);
+  input.value = String(effect[spec.name] ?? spec.default);
+  const out = document.createElement('span');
+  out.className = 'fileinfo';
+  out.style.minWidth = '4.2em';
+  const readout = () => `${input.value}${spec.unit ? ' ' + spec.unit : ''}`;
+  out.textContent = readout();
+  input.oninput = () => {
+    effect[spec.name] = Number(input.value);
+    out.textContent = readout();
+  };
+  row.append(input, out);
+  box.append(label, row);
+  return box;
+}
+
+$('effectAddBtn').onclick = () => {
+  const kind = $('effectAddSelect').value;
+  if (!kind) return;
+  if (editorChain.length >= MAX_EFFECTS) {
+    toast(t('effects.max', { n: MAX_EFFECTS }), true);
+    return;
+  }
+  editorChain.push(defaultEffect(kind));
+  renderEffectRows();
+};
+
+$('effectReset').onclick = () => {
+  editorChain = [];
+  editorPresetId = '';
+  $('effectPresetSelect').value = '';
+  $('effectPresetDelete').disabled = true;
+  renderEffectRows();
+};
+
+$('effectPresetSelect').onchange = () => {
+  editorPresetId = $('effectPresetSelect').value;
+  const preset = presetById(editorPresetId);
+  if (preset) {
+    editorChain = cloneChain(preset.chain);
+    $('effectPresetName').value = preset.name;
+  }
+  $('effectPresetDelete').disabled = !editorPresetId;
+  renderEffectRows();
+};
+
+async function saveEffectPreset(update) {
+  const name = $('effectPresetName').value.trim();
+  if (!name) {
+    toast(t('effects.needName'), true);
+    return;
+  }
+  const body = JSON.stringify({ name, chain: { effects: editorChain } });
+  try {
+    let preset;
+    if (update && editorPresetId) {
+      preset = await api(`/api/effects/presets/${encodeURIComponent(editorPresetId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      });
+      toast(t('effects.updated', { name: preset.name }));
+    } else {
+      preset = await api('/api/effects/presets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      });
+      toast(t('effects.saved', { name: preset.name }));
+    }
+    editorPresetId = preset.id;
+    await loadEffects();
+    $('effectPresetSelect').value = editorPresetId;
+    $('effectPresetName').value = preset.name;
+    $('effectPresetDelete').disabled = false;
+    $('effectPresetSave').textContent = t('effects.saveAs');
+  } catch (e) {
+    toast(t('effects.saveFailed') + e.message, true);
+  }
+}
+
+$('effectPresetSave').onclick = () => saveEffectPreset(!!editorPresetId);
+$('effectPresetName').addEventListener('input', () => {
+  // Editing the name of a loaded preset turns the action into an update.
+  $('effectPresetSave').textContent = editorPresetId ? t('effects.update') : t('effects.saveAs');
+});
+
+$('effectPresetDelete').onclick = async () => {
+  const preset = presetById(editorPresetId);
+  if (!preset) return;
+  const yes = await confirmAction(
+    t('effects.deleteConfirm', { name: preset.name }),
+    { title: t('effects.deletePreset'), okText: t('ui.delete') },
+  );
+  if (!yes) return;
+  try {
+    await api(`/api/effects/presets/${encodeURIComponent(preset.id)}`, { method: 'DELETE' });
+    editorPresetId = '';
+    await loadEffects();
+    $('effectPresetSelect').value = '';
+    $('effectPresetDelete').disabled = true;
+    toast(t('effects.deleted', { name: preset.name }));
+  } catch (e) {
+    toast(t('effects.saveFailed') + e.message, true);
+  }
+};
+
+$('effectClose').onclick = closeEffectEditor;
+$('effectOverlay').onclick = (e) => {
+  if (e.target === $('effectOverlay')) closeEffectEditor();
+};
+
+$('effectApply').onclick = async () => {
+  if (editorHistoryId) {
+    await applyEffectsToHistory();
+    return;
+  }
+  synthChain = editorChain.map((e) => ({ ...e }));
+  // Keep the preset link only while the chain still matches it.
+  const preset = editorPresetId ? presetById(editorPresetId) : null;
+  synthPresetId = preset && JSON.stringify(preset.chain.effects) === JSON.stringify(synthChain)
+    ? preset.id
+    : '';
+  closeEffectEditor();
+  renderSynthEffectSummary();
+  if (typeof saveDraft === 'function') saveDraft();
+};
+
+async function applyEffectsToHistory() {
+  const id = editorHistoryId;
+  const task = editorHistoryTask;
+  const chain = editorChain.map((e) => ({ ...e }));
+  const preset = presetById(editorPresetId) || null;
+  const body = JSON.stringify({ chain: { effects: chain }, preset: preset ? preset.name : null });
+  const btn = $('effectApply');
+  btn.disabled = true;
+  try {
+    await api(`/api/history/${encodeURIComponent(id)}/effects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+    toast(t('effects.applied'));
+    closeEffectEditor();
+    refreshHistoryViews(task);
+  } catch (e) {
+    toast(t('effects.applyFailed') + e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function refreshHistoryViews(task) {
+  if (currentPage() === 'history') loadHistory();
+  if (task === 'tts') loadRecentResults('tts', 'synthRecent', 'synthRecentTitle');
+  else if (task === 'music') loadRecentResults('music', 'musicRecent', 'musicRecentTitle');
+  else if (task === 'vc') loadRecentResults('vc', 'convertRecent', 'convertRecentTitle');
+}
+
 // ---------------------------------------------------------------- profiles
 
 function selectedProfile() {
@@ -3650,6 +4266,9 @@ function syncProfileUI() {
   $('profilehint').textContent = p
     ? t('ui.using_voice', { name: p.name, transcript: p.prompt_text })
     : t('profilehint.default');
+  // The voice may carry a default effect chain; the summary and the
+  // streaming switch both depend on it.
+  if (typeof renderSynthEffectSummary === 'function') renderSynthEffectSummary();
 }
 
 // ---------------------------------------------------------------- synth draft
@@ -3675,6 +4294,8 @@ function collectDraft() {
     text: $('text').value,
     prompt: $('prompt_text').value,
     params,
+    effects: synthChain,
+    effectPreset: synthPresetId,
   };
 }
 
@@ -3757,6 +4378,14 @@ async function restoreSynthDraft() {
   syncProfileUI();
   applyDraftParams('engineParams', d.params);
   restoreDraftFields();
+  // Effects load before this runs, so a saved preset id can be checked
+  // against the current list.
+  if (Array.isArray(d.effects) && d.effects.length) {
+    synthChain = d.effects.map((e) => ({ ...e }));
+    synthPresetId = effectPresets.some((p) => p.id === d.effectPreset) ? d.effectPreset : '';
+    $('effectPreset').value = synthPresetId;
+  }
+  renderSynthEffectSummary();
 }
 
 async function loadProfiles() {
@@ -3814,7 +4443,7 @@ function renderVoices() {
     // A voice is engine-agnostic: the engine is picked at synthesis, so
     // the engine it was first saved with is not shown as a binding.
     el.innerHTML = `
-      <div class="voice-top"><b>${esc(p.name)}</b>${p.capture_count > 1 ? `<span class="chip">${esc(t('voices.takes', { n: p.capture_count }))}</span>` : ''}${p.reference_secs != null ? `<span class="chip">${esc(t('voices.reference_secs', { s: p.reference_secs }))}</span>` : ''}</div>
+      <div class="voice-top"><b>${esc(p.name)}</b>${p.capture_count > 1 ? `<span class="chip">${esc(t('voices.takes', { n: p.capture_count }))}</span>` : ''}${p.reference_secs != null ? `<span class="chip">${esc(t('voices.reference_secs', { s: p.reference_secs }))}</span>` : ''}${effectPresetLabel(p.effect_preset) ? `<span class="chip">${esc(effectPresetLabel(p.effect_preset))}</span>` : ''}</div>
       <div class="voice-meta">${fmtDur(p.duration_secs)} · ${fmtBytes(p.bytes)} · ${fmtDate(p.created_at)}</div>
       ${warns.map((w) => `<div class="voice-warn">⚠ ${esc(w)}</div>`).join('')}
       <div class="voice-text">${esc(p.prompt_text)}</div>
@@ -3911,6 +4540,17 @@ async function editProfile(p) {
         disables: 'reference_secs',
       },
       {
+        name: 'effect_preset',
+        label: t('effects.voiceDefault'),
+        type: 'select',
+        value: p.effect_preset || '',
+        options: [
+          { value: '', label: t('effects.voiceDefault.none') },
+          ...effectPresets.map((preset) => ({ value: preset.id, label: preset.name })),
+        ],
+        hint: t('effects.presetHint'),
+      },
+      {
         name: 'prompt',
         label: t("ui.replace_reference_clip_optional_3"),
         type: 'file',
@@ -3919,7 +4559,7 @@ async function editProfile(p) {
     ],
   });
   if (!res || !res.ok) return;
-  const { name, prompt_text, prompt, reference_secs, reference_full } = res.values;
+  const { name, prompt_text, prompt, reference_secs, reference_full, effect_preset } = res.values;
   if (!name) {
     toast(t("ui.name_cannot_be_empty"), true);
     return;
@@ -3936,6 +4576,9 @@ async function editProfile(p) {
     if (secs !== defaultSecs) fd.append('reference_secs', String(secs));
   }
   if (prompt) fd.append('prompt', prompt, prompt.name || 'reference.wav');
+  // Always sent: the select mirrors the voice's current default, so an
+  // empty value means "clear the default chain".
+  fd.append('effect_preset', effect_preset || '');
   try {
     await api(`/api/profiles/${encodeURIComponent(p.id)}`, { method: 'PUT', body: fd });
     toast(t('ui.updated_voice', { name }));
@@ -4514,9 +5157,18 @@ $('go').onclick = async () => {
     fd.append(name, value);
   }
 
+  // Post-processing: an edited chain travels inline; a chosen preset can
+  // travel by id so the server also records its name. Sending neither
+  // lets a saved voice's default preset apply.
+  if (synthChain.length) {
+    if (synthPresetId) fd.append('effect_preset', synthPresetId);
+    else fd.append('effects', JSON.stringify({ effects: synthChain }));
+  }
+
   // Audio streaming is a single-take, speech-only mode: the server emits
   // each sentence as an `audio` event while it is still generating.
-  const streamAudio = $('streamAudio').checked && Number($('samples').value) === 1;
+  const streamAudio = $('streamAudio').checked &&
+    Number($('samples').value) === 1 && !synthChainActive();
   if (streamAudio) fd.append('stream_audio', '1');
   const streamPlayer = streamAudio ? createStreamPlayer() : null;
   // Create the AudioContext inside this click so browsers allow it to play.
@@ -5763,6 +6415,14 @@ function buildHistoryTake(host, h, engineName, variantLabel, onDeleted) {
   task.className = 'chip';
   task.textContent = taskLabel(taskOf(h));
   meta.appendChild(task);
+  // A processed entry keeps its original; the chip names the preset when
+  // one was used, so the two renditions are easy to tell apart.
+  if (h.has_processed) {
+    const fx = document.createElement('span');
+    fx.className = 'chip';
+    fx.textContent = h.effect_preset || t('effects.history.processed');
+    meta.appendChild(fx);
+  }
   // Editing routes are the interesting part of a music entry; the default
   // text-to-music route adds nothing beyond the "Music" chip.
   if (h.route && h.route !== 'text2music') {
@@ -5871,17 +6531,56 @@ function buildHistoryAudioRow(h, onDeleted) {
   const row = document.createElement('div');
   row.className = 'hist-row';
 
-  // Voice conversion keeps its source clip, so show both sides.
+  // Voice conversion keeps its source clip, so show both sides. A
+  // processed entry likewise keeps its original, so both are playable.
   const hasSource = !!(h.input && h.input.audio);
   if (hasSource) {
     row.append(
       historyPlayer(t('history.source'), `/api/history/${id}/input`),
       historyPlayer(t('history.converted'), `/api/history/${id}/audio`),
     );
+  } else if (h.has_processed) {
+    row.append(
+      historyPlayer(t('effects.original'), `/api/history/${id}/audio?variant=original`),
+      historyPlayer(t('effects.processed'), `/api/history/${id}/audio`),
+    );
   } else {
     const player = historyPlayer('', `/api/history/${id}/audio`);
     player.style.flex = '1';
     row.appendChild(player);
+  }
+
+  // Post-processing is available on every audio entry; the editor starts
+  // from the chain already applied, if any.
+  const fx = document.createElement('button');
+  fx.type = 'button';
+  fx.className = 'ghost small';
+  fx.textContent = t('effects.history.edit');
+  fx.onclick = () => openEffectEditor({ history: h });
+  row.appendChild(fx);
+
+  if (h.has_processed) {
+    const revert = document.createElement('button');
+    revert.type = 'button';
+    revert.className = 'ghost small';
+    revert.textContent = t('effects.history.revert');
+    revert.onclick = async () => {
+      const yes = await confirmAction(
+        t('effects.history.revertConfirm'),
+        { title: t('effects.history.revert'), okText: t('effects.history.revert') },
+      );
+      if (!yes) return;
+      revert.disabled = true;
+      try {
+        await api(`/api/history/${id}/effects`, { method: 'DELETE' });
+        toast(t('effects.history.reverted'));
+        refreshHistoryViews(taskOf(h));
+      } catch (e) {
+        revert.disabled = false;
+        toast((t('effects.applyFailed')) + e.message, true);
+      }
+    };
+    row.appendChild(revert);
   }
 
   const dl = document.createElement('a');
@@ -7935,7 +8634,7 @@ async function boot() {
     for (const p of PAGES) $('page-' + p).classList.toggle('active', p === currentPage());
     return;
   }
-  await Promise.all([loadEngines(), loadProfiles()]);
+  await Promise.all([loadEngines(), loadProfiles(), loadEffects()]);
   await restoreSynthDraft();
   restoreMusicDraft();
   restoreConvertDraft();

@@ -48,6 +48,8 @@ async fn create_profile(
     // the voice's audio and `prompt` is not needed.
     let mut capture_ids: Vec<String> = Vec::new();
     let mut reference_secs: Option<f32> = None;
+    // `None` keeps the default (no chain), `Some(None)` clears it.
+    let mut effect_preset: Option<Option<String>> = None;
 
     while let Some(field) = multipart
         .next_field()
@@ -90,6 +92,17 @@ async fn create_profile(
                     .map_err(|e| ApiError::bad_request(format!("bad reference_secs: {e}")))?;
                 reference_secs = Some(parse_reference_secs(&raw)?);
             }
+            Some("effect_preset") => {
+                let raw = field
+                    .text()
+                    .await
+                    .map_err(|e| ApiError::bad_request(format!("bad effect_preset: {e}")))?;
+                effect_preset = Some(if raw.trim().is_empty() {
+                    None
+                } else {
+                    Some(raw.trim().to_string())
+                });
+            }
             Some("prompt") | Some("audio") => {
                 wav = Some(
                     field
@@ -113,6 +126,12 @@ async fn create_profile(
             ApiError::bad_request("missing required field: prompt (WAV reference)")
         })?;
         state.profiles.create(&name, &prompt_text, &wav)?
+    };
+    let meta = match effect_preset {
+        Some(preset) => state
+            .profiles
+            .set_effect_preset(&meta.id, preset.as_deref())?,
+        None => meta,
     };
     if let Some(secs) = reference_secs {
         return Ok(Json(
@@ -174,6 +193,7 @@ async fn update_profile(
     // `None` keeps the current setting, `Some(None)` clears it.
     let mut reference_secs: Option<Option<f32>> = None;
     let mut engine: Option<String> = None;
+    let mut effect_preset: Option<Option<String>> = None;
 
     while let Some(field) = multipart
         .next_field()
@@ -216,6 +236,17 @@ async fn update_profile(
                         .map_err(|e| ApiError::bad_request(format!("bad engine: {e}")))?,
                 )
             }
+            Some("effect_preset") => {
+                let raw = field
+                    .text()
+                    .await
+                    .map_err(|e| ApiError::bad_request(format!("bad effect_preset: {e}")))?;
+                effect_preset = Some(if raw.trim().is_empty() {
+                    None
+                } else {
+                    Some(raw.trim().to_string())
+                });
+            }
             Some("prompt") => {
                 let bytes = field
                     .bytes()
@@ -236,6 +267,10 @@ async fn update_profile(
     let meta = state
         .profiles
         .update(&id, &name, &prompt_text, wav.as_deref())?;
+    let meta = match effect_preset {
+        Some(preset) => state.profiles.set_effect_preset(&id, preset.as_deref())?,
+        None => meta,
+    };
     match reference_secs {
         None => Ok(Json(meta)),
         Some(None) => Ok(Json(state.profiles.clear_reference_secs(&id)?)),

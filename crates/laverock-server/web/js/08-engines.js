@@ -313,9 +313,18 @@ $('go').onclick = async () => {
     fd.append(name, value);
   }
 
+  // Post-processing: an edited chain travels inline; a chosen preset can
+  // travel by id so the server also records its name. Sending neither
+  // lets a saved voice's default preset apply.
+  if (synthChain.length) {
+    if (synthPresetId) fd.append('effect_preset', synthPresetId);
+    else fd.append('effects', JSON.stringify({ effects: synthChain }));
+  }
+
   // Audio streaming is a single-take, speech-only mode: the server emits
   // each sentence as an `audio` event while it is still generating.
-  const streamAudio = $('streamAudio').checked && Number($('samples').value) === 1;
+  const streamAudio = $('streamAudio').checked &&
+    Number($('samples').value) === 1 && !synthChainActive();
   if (streamAudio) fd.append('stream_audio', '1');
   const streamPlayer = streamAudio ? createStreamPlayer() : null;
   // Create the AudioContext inside this click so browsers allow it to play.

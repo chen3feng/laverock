@@ -280,6 +280,27 @@ pub(crate) fn speech_chunks(
         .collect()
 }
 
+/// Sample range kept by [`trim_silence`], or `None` when the clip is too
+/// short to analyse or entirely silent. Exposed inside the crate so the
+/// effects chain can trim all channels by the same range.
+pub(crate) fn trim_bounds(
+    samples: &[f32],
+    sample_rate: u32,
+    keep_seconds: f32,
+) -> Option<(usize, usize)> {
+    let frame_len = silence_frame_len(sample_rate);
+    if samples.len() < frame_len {
+        return None;
+    }
+    let quiet = silence_flags(samples, frame_len);
+    let first_voiced = quiet.iter().position(|q| !q)?;
+    let last_voiced = quiet.iter().rposition(|q| !q).unwrap_or(first_voiced);
+    let keep = ((keep_seconds.max(0.0) * sample_rate.max(1) as f32) as usize).min(samples.len());
+    let start = (first_voiced * frame_len).saturating_sub(keep);
+    let end = ((last_voiced + 1) * frame_len + keep).min(samples.len());
+    Some((start, end))
+}
+
 /// Remove leading and trailing near-silence, keeping `keep_seconds` of
 /// margin at each end. Inputs that are entirely silent become empty.
 pub fn trim_silence(samples: &[f32], sample_rate: u32, keep_seconds: f32) -> Cow<'_, [f32]> {
@@ -287,14 +308,9 @@ pub fn trim_silence(samples: &[f32], sample_rate: u32, keep_seconds: f32) -> Cow
     if samples.len() < frame_len {
         return Cow::Borrowed(samples);
     }
-    let quiet = silence_flags(samples, frame_len);
-    let Some(first_voiced) = quiet.iter().position(|q| !q) else {
+    let Some((start, end)) = trim_bounds(samples, sample_rate, keep_seconds) else {
         return Cow::Borrowed(&[]);
     };
-    let last_voiced = quiet.iter().rposition(|q| !q).unwrap_or(first_voiced);
-    let keep = ((keep_seconds.max(0.0) * sample_rate.max(1) as f32) as usize).min(samples.len());
-    let start = (first_voiced * frame_len).saturating_sub(keep);
-    let end = ((last_voiced + 1) * frame_len + keep).min(samples.len());
     if start == 0 && end == samples.len() {
         Cow::Borrowed(samples)
     } else {

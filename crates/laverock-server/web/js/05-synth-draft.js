@@ -21,6 +21,8 @@ function collectDraft() {
     text: $('text').value,
     prompt: $('prompt_text').value,
     params,
+    effects: synthChain,
+    effectPreset: synthPresetId,
   };
 }
 
@@ -103,6 +105,14 @@ async function restoreSynthDraft() {
   syncProfileUI();
   applyDraftParams('engineParams', d.params);
   restoreDraftFields();
+  // Effects load before this runs, so a saved preset id can be checked
+  // against the current list.
+  if (Array.isArray(d.effects) && d.effects.length) {
+    synthChain = d.effects.map((e) => ({ ...e }));
+    synthPresetId = effectPresets.some((p) => p.id === d.effectPreset) ? d.effectPreset : '';
+    $('effectPreset').value = synthPresetId;
+  }
+  renderSynthEffectSummary();
 }
 
 async function loadProfiles() {
@@ -160,7 +170,7 @@ function renderVoices() {
     // A voice is engine-agnostic: the engine is picked at synthesis, so
     // the engine it was first saved with is not shown as a binding.
     el.innerHTML = `
-      <div class="voice-top"><b>${esc(p.name)}</b>${p.capture_count > 1 ? `<span class="chip">${esc(t('voices.takes', { n: p.capture_count }))}</span>` : ''}${p.reference_secs != null ? `<span class="chip">${esc(t('voices.reference_secs', { s: p.reference_secs }))}</span>` : ''}</div>
+      <div class="voice-top"><b>${esc(p.name)}</b>${p.capture_count > 1 ? `<span class="chip">${esc(t('voices.takes', { n: p.capture_count }))}</span>` : ''}${p.reference_secs != null ? `<span class="chip">${esc(t('voices.reference_secs', { s: p.reference_secs }))}</span>` : ''}${effectPresetLabel(p.effect_preset) ? `<span class="chip">${esc(effectPresetLabel(p.effect_preset))}</span>` : ''}</div>
       <div class="voice-meta">${fmtDur(p.duration_secs)} · ${fmtBytes(p.bytes)} · ${fmtDate(p.created_at)}</div>
       ${warns.map((w) => `<div class="voice-warn">⚠ ${esc(w)}</div>`).join('')}
       <div class="voice-text">${esc(p.prompt_text)}</div>
@@ -257,6 +267,17 @@ async function editProfile(p) {
         disables: 'reference_secs',
       },
       {
+        name: 'effect_preset',
+        label: t('effects.voiceDefault'),
+        type: 'select',
+        value: p.effect_preset || '',
+        options: [
+          { value: '', label: t('effects.voiceDefault.none') },
+          ...effectPresets.map((preset) => ({ value: preset.id, label: preset.name })),
+        ],
+        hint: t('effects.presetHint'),
+      },
+      {
         name: 'prompt',
         label: t("ui.replace_reference_clip_optional_3"),
         type: 'file',
@@ -265,7 +286,7 @@ async function editProfile(p) {
     ],
   });
   if (!res || !res.ok) return;
-  const { name, prompt_text, prompt, reference_secs, reference_full } = res.values;
+  const { name, prompt_text, prompt, reference_secs, reference_full, effect_preset } = res.values;
   if (!name) {
     toast(t("ui.name_cannot_be_empty"), true);
     return;
@@ -282,6 +303,9 @@ async function editProfile(p) {
     if (secs !== defaultSecs) fd.append('reference_secs', String(secs));
   }
   if (prompt) fd.append('prompt', prompt, prompt.name || 'reference.wav');
+  // Always sent: the select mirrors the voice's current default, so an
+  // empty value means "clear the default chain".
+  fd.append('effect_preset', effect_preset || '');
   try {
     await api(`/api/profiles/${encodeURIComponent(p.id)}`, { method: 'PUT', body: fd });
     toast(t('ui.updated_voice', { name }));
