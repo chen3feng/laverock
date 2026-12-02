@@ -714,6 +714,13 @@ impl Manifest {
         match self.kind {
             EngineKind::VoxCpm2 => crate::VOXCPM2_MAX_REFERENCE_SECS,
             EngineKind::LongCat => 10.0,
+            // CosyVoice3's zero-shot frontend takes up to 30 s of prompt
+            // audio. Cutting a single take below its recorded length keeps
+            // the full transcript, and a transcript longer than the audio
+            // makes the model recite the prompt instead of the target text
+            // (a 29 s reference cut at 15 s did exactly that). 30 s keeps
+            // the whole clip, so the stored transcript stays aligned.
+            EngineKind::CosyVoice => 30.0,
             EngineKind::Music | EngineKind::Stt => 0.0,
             _ => 15.0,
         }
@@ -2275,6 +2282,10 @@ mod tests {
         .expect("cosyvoice manifest");
         let cfg = cosy.cosyvoice.as_ref().expect("cosyvoice section");
         assert_eq!(cfg.guidance, Some(1.2));
+        // The zero-shot frontend accepts a 30 s prompt, and the stored
+        // transcript covers the whole clip; trimming it lower would send
+        // more text than audio and make the model recite the prompt.
+        assert_eq!(cosy.reference_limit_secs(), 30.0);
 
         let params = cosy.parameters_or_defaults();
         let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
