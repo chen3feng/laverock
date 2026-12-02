@@ -8,8 +8,9 @@
 //! linear interpolation to the nearest supported rate.
 
 use laverock_core::i18n::{self, Key};
-use laverock_core::{decode_wav_channels, CoreError, Result};
+use laverock_core::{decode_wav_channels, Audio, CoreError, Result};
 use rusty_mp3::{Mp3Encoder, Mp3EncoderConfig};
+use std::borrow::Cow;
 
 const BITRATE_KBPS: u32 = 192;
 const MAX_WAV_BYTES: usize = 64 * 1024 * 1024;
@@ -33,16 +34,32 @@ pub fn wav_to_mp3(wav: &[u8]) -> Result<Vec<u8>> {
     }
     let (pcm, channels, sample_rate) =
         decode_wav_channels(wav).map_err(|e| CoreError::Wav(format!("无法解析 WAV 音频：{e}")))?;
-    if pcm.is_empty() {
+    audio_to_mp3(&Audio {
+        samples: pcm,
+        sample_rate: sample_rate as i32,
+        channels,
+    })
+}
+
+/// Encode in-memory PCM as MP3. Unlike [`wav_to_mp3`] there is no upload
+/// size cap: whole-book exports are assembled here and can be hours long.
+pub fn audio_to_mp3(audio: &Audio) -> Result<Vec<u8>> {
+    if audio.samples.is_empty() {
         return Err(CoreError::UserError(i18n::Message::new(Key::WavNoAudio)));
     }
 
-    let channels = channels.max(1);
+    let channels = audio.channels.max(1);
+    let sample_rate = audio.sample_rate.max(1) as u32;
     let rate = nearest_mp3_rate(sample_rate);
-    let pcm = if rate == sample_rate {
-        pcm
+    let pcm: Cow<'_, [f32]> = if rate == sample_rate {
+        Cow::Borrowed(audio.samples.as_slice())
     } else {
-        resample_linear(&pcm, channels as usize, sample_rate, rate)
+        Cow::Owned(resample_linear(
+            &audio.samples,
+            channels as usize,
+            sample_rate,
+            rate,
+        ))
     };
 
     let mut encoder = Mp3Encoder::new(Mp3EncoderConfig {

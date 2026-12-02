@@ -6,6 +6,7 @@
 //! module with a `router()` and one `merge` line below.
 
 pub(crate) mod audio;
+pub(crate) mod audiobooks;
 pub(crate) mod captures;
 pub(crate) mod core;
 pub(crate) mod effects;
@@ -33,6 +34,7 @@ use std::{net::SocketAddr, sync::Arc};
 use tracing::error;
 
 use crate::{
+    audiobooks::AudiobookStore,
     history::HistoryStore,
     jobs::JobStore,
     models::ModelService,
@@ -49,6 +51,7 @@ pub(crate) struct AppState {
     pub(crate) profiles: Arc<ProfileStore>,
     pub(crate) presets: Arc<PresetStore>,
     pub(crate) projects: Arc<ProjectStore>,
+    pub(crate) audiobooks: Arc<AudiobookStore>,
     pub(crate) history: Arc<HistoryStore>,
     pub(crate) remote: Arc<RemoteState>,
     pub(crate) settings: Arc<SettingsStore>,
@@ -277,6 +280,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .merge(profiles::router())
         .merge(captures::router())
         .merge(projects::router())
+        .merge(audiobooks::router())
         .merge(history::router())
         .merge(audio::router())
         .merge(session::router())

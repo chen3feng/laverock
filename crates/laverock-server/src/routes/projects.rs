@@ -305,7 +305,7 @@ fn non_empty(value: &Option<String>) -> Option<&str> {
 
 /// A dubbing engine must exist. An unknown id is a client error (the editor
 /// may be holding a stale choice), not a missing resource.
-fn check_engine(state: &AppState, engine: &str) -> Result<(), ApiError> {
+pub(crate) fn check_engine(state: &AppState, engine: &str) -> Result<(), ApiError> {
     match state.manager.parameters(engine) {
         Ok(_) => Ok(()),
         Err(CoreError::NotFound(_)) => Err(ApiError::bad_request(format!(
@@ -315,7 +315,7 @@ fn check_engine(state: &AppState, engine: &str) -> Result<(), ApiError> {
     }
 }
 
-fn check_voice(state: &AppState, voice: &str) -> Result<(), ApiError> {
+pub(crate) fn check_voice(state: &AppState, voice: &str) -> Result<(), ApiError> {
     match state.profiles.get(voice) {
         Ok(_) => Ok(()),
         Err(CoreError::NotFound(_)) => {

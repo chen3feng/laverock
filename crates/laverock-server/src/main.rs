@@ -20,6 +20,7 @@
 // Debug builds keep the console so the tracing logs stay visible.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audiobooks;
 mod captures;
 mod dubbing;
 mod export;
@@ -130,6 +131,10 @@ async fn main() {
     let projects = Arc::new(
         projects::ProjectStore::open(std::path::Path::new(&data_dir)).expect("open projects dir"),
     );
+    let audiobooks = Arc::new(
+        audiobooks::AudiobookStore::open(std::path::Path::new(&data_dir))
+            .expect("open audiobooks dir"),
+    );
     let jobs = Arc::new(jobs::JobStore::open(std::path::Path::new(&data_dir)).expect("open jobs"));
     let remote = Arc::new(RemoteState::open(&data_dir).expect("open remote state"));
     let scripts_dir = models::resolve_scripts_dir();
@@ -159,6 +164,7 @@ async fn main() {
         presets,
         history,
         projects,
+        audiobooks,
         remote: remote.clone(),
         settings,
         models: model_service,

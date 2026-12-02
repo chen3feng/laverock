@@ -14,6 +14,7 @@ function showPage(page) {
   if (page === 'captures') { loadCaptures(); loadEnhanceStatus(); }
   if (page === 'tools') loadToolsPage();
   if (page === 'projects') loadProjects();
+  if (page === 'audiobooks') loadAudiobooks();
   if (page === 'convert') {
     loadProfiles();
     syncConvertEngine();
