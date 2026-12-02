@@ -16,6 +16,9 @@ function bookNewId(prefix) {
 }
 
 async function loadAudiobooks() {
+  // A language switch rebuilds the dynamic rows from the draft; keep any
+  // in-progress edits first.
+  if (bookDraft) collectBookEditor();
   try {
     bookList = await api('/api/audiobooks');
   } catch (e) {
@@ -23,6 +26,10 @@ async function loadAudiobooks() {
     return;
   }
   renderBookGrid();
+  if (bookDraft) {
+    renderBookChapters();
+    renderBookExport();
+  }
 }
 
 function bookTotals(book) {

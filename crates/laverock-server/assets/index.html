@@ -2778,7 +2778,7 @@ async function setLanguage(next, { persist = true } = {}) {
   fillPreset($('hfPreset'), HF_PRESETS);
   fillPreset($('pipPreset'), PIP_PRESETS);
   syncProxyMode();
-  await Promise.all([loadEngines(), loadProfiles(), loadCaptures(), loadSettingsPage(), loadToolsPage(), loadProjects(), loadEffects()]);
+  await Promise.all([loadEngines(), loadProfiles(), loadCaptures(), loadSettingsPage(), loadToolsPage(), loadProjects(), loadAudiobooks(), loadEffects()]);
   renderHistory();
   if (currentPage() === 'transcribe') {
     syncTranscribePage();
@@ -7604,6 +7604,9 @@ function bookNewId(prefix) {
 }
 
 async function loadAudiobooks() {
+  // A language switch rebuilds the dynamic rows from the draft; keep any
+  // in-progress edits first.
+  if (bookDraft) collectBookEditor();
   try {
     bookList = await api('/api/audiobooks');
   } catch (e) {
@@ -7611,6 +7614,10 @@ async function loadAudiobooks() {
     return;
   }
   renderBookGrid();
+  if (bookDraft) {
+    renderBookChapters();
+    renderBookExport();
+  }
 }
 
 function bookTotals(book) {
