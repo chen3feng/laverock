@@ -240,9 +240,14 @@ function buildHistoryTake(host, h, engineName, variantLabel, onDeleted) {
   }
   const when = document.createElement('span');
   when.className = 'hint';
+  // A speed effect changes the length, so show the processed duration
+  // next to the original when the two differ.
+  const processedDur = h.has_processed && h.processed_duration_secs != null
+    ? ` → ${fmtDur(h.processed_duration_secs)}`
+    : '';
   when.textContent =
     new Date(h.created_at * 1000).toLocaleString(dateLocale(), { hour12: false }) +
-    ` · ${fmtDur(h.duration_secs)} · ${fmtBytes(h.bytes)}`;
+    ` · ${fmtDur(h.duration_secs)}${processedDur} · ${fmtBytes(h.bytes)}`;
   meta.appendChild(when);
 
   // Text results (transcripts) get an editable card instead of a player.
