@@ -60,6 +60,22 @@ def attach_step_counter(model) -> None:
     talker.forward = counting_forward
 
 
+def disable_onnx_telemetry() -> None:
+    """Turn off ONNX Runtime's telemetry uploader.
+
+    onnxruntime 1.31's 1DS telemetry thread segfaults on macOS now and
+    then (observed mid-book after ~70 clone requests), killing the runner
+    with SIGSEGV. The x-vector session is CPU-only, so telemetry buys
+    nothing here.
+    """
+    try:
+        import onnxruntime
+
+        onnxruntime.disable_telemetry_events()
+    except Exception:
+        pass
+
+
 def speed_up_cached_loading() -> None:
     """Skip transformers' mistral-tag hub probe.
 
@@ -187,6 +203,7 @@ def write_wav(path: str, samples, sample_rate: int) -> None:
 def main() -> int:
     args = parse_args()
 
+    disable_onnx_telemetry()
     speed_up_cached_loading()
     emit("stage", "Loading model into memory")
     import torch
