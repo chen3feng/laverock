@@ -1,10 +1,14 @@
 //! Plain-text import for audiobooks.
 //!
 //! A novel is split into chapters at recognizable headings ("第一章",
-//! "Chapter 12", "序章", …) and each non-empty line becomes one speech
-//! segment. Very long paragraphs are cut at sentence boundaries so a
-//! single segment stays a reasonable size for per-segment voices, trim and
-//! preview.
+//! "Chapter 12", "序章", …). Blank lines separate paragraphs; inside a
+//! paragraph, hard-wrapped lines are joined back together before the text
+//! is cut into speech segments at sentence boundaries. Without that reflow
+//! a DJVU/Project Gutenberg text — wrapped at ~100 columns — becomes one
+//! segment per printed line, with pauses and intonation breaks in the middle
+//! of sentences and words. Very long paragraphs are still cut at sentence
+//! boundaries so a single segment stays a reasonable size for per-segment
+//! voices, trim and preview.
 //!
 //! The parser is deliberately format-agnostic: PDF/EPUB import can feed the
 //! same extracted text here once those formats are supported.
@@ -51,18 +55,27 @@ pub fn parse(text: &str, fallback_title: &str, skip_front_matter: bool) -> Parse
     let mut chapters = Vec::new();
     let mut current_title = title.clone();
     let mut current_segments = Vec::new();
+    let mut block: Vec<&str> = Vec::new();
+    // The paragraph being assembled. It survives blank lines because a page
+    // break can leave the rest of a sentence starting a new block.
+    let mut pending = String::new();
 
     for (index, line) in lines.iter().copied().enumerate() {
         if line.is_empty() {
+            flush_block(&mut block, &mut pending, &mut current_segments);
             continue;
         }
         if Some(index) == toc_index {
             in_toc = true;
+            flush_block(&mut block, &mut pending, &mut current_segments);
+            finish_pending(&mut pending, &mut current_segments);
             continue;
         }
         if in_toc {
             if let Some(heading) = chapter_heading(line) {
                 in_toc = false;
+                flush_block(&mut block, &mut pending, &mut current_segments);
+                finish_pending(&mut pending, &mut current_segments);
                 flush(&mut chapters, &mut current_title, &mut current_segments);
                 current_title = heading;
                 continue;
@@ -78,12 +91,16 @@ pub fn parse(text: &str, fallback_title: &str, skip_front_matter: bool) -> Parse
             continue;
         }
         if let Some(heading) = chapter_heading(line) {
+            flush_block(&mut block, &mut pending, &mut current_segments);
+            finish_pending(&mut pending, &mut current_segments);
             flush(&mut chapters, &mut current_title, &mut current_segments);
             current_title = heading;
             continue;
         }
-        current_segments.extend(split_paragraph(line));
+        block.push(line);
     }
+    flush_block(&mut block, &mut pending, &mut current_segments);
+    finish_pending(&mut pending, &mut current_segments);
     flush(&mut chapters, &mut current_title, &mut current_segments);
 
     let segments = chapters.iter().map(|chapter| chapter.segments.len()).sum();
@@ -142,6 +159,145 @@ fn flush(chapters: &mut Vec<ParsedChapter>, title: &mut String, segments: &mut V
 
 fn clean_title(raw: &str) -> String {
     raw.trim().chars().take(200).collect()
+}
+
+/// Turn the accumulated lines of one blank-line-separated block into
+/// paragraphs. A hard-wrapped block is reflowed into a single paragraph;
+/// otherwise each line is already its own paragraph.
+fn flush_block(block: &mut Vec<&str>, pending: &mut String, segments: &mut Vec<String>) {
+    if block.is_empty() {
+        return;
+    }
+    if should_reflow(block) {
+        let text = reflow(block);
+        push_paragraph(pending, segments, &text);
+    } else {
+        for line in block.iter() {
+            push_paragraph(pending, segments, line);
+        }
+    }
+    block.clear();
+}
+
+/// Add a paragraph to the one being assembled. A block that starts in lower
+/// case continues the previous paragraph — a page break in the source left
+/// the rest of a sentence after a blank line.
+fn push_paragraph(pending: &mut String, segments: &mut Vec<String>, text: &str) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    if pending.is_empty() {
+        pending.push_str(text);
+        return;
+    }
+    if text.starts_with(|c: char| c.is_ascii_lowercase()) {
+        join_text(pending, text);
+    } else {
+        segments.extend(split_paragraph(pending));
+        pending.clear();
+        pending.push_str(text);
+    }
+}
+
+fn finish_pending(pending: &mut String, segments: &mut Vec<String>) {
+    if !pending.is_empty() {
+        segments.extend(split_paragraph(pending));
+        pending.clear();
+    }
+}
+
+/// Hard-wrapped prose breaks mid-sentence on its lines and has at least one
+/// line at the wrap width. Standalone paragraph lines (Chinese web novels,
+/// dialogue) end with sentence punctuation, and headings/metadata are short.
+fn should_reflow(lines: &[&str]) -> bool {
+    if lines.len() < 2 {
+        return false;
+    }
+    let longest = lines
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0);
+    if longest < 30 {
+        return false;
+    }
+    // The last line of a wrapped paragraph usually ends the sentence; a
+    // break anywhere before it means the line was wrapped, not a paragraph.
+    let body = &lines[..lines.len() - 1];
+    body.iter().any(|line| !ends_sentence(line))
+}
+
+fn ends_sentence(line: &str) -> bool {
+    let mut chars = line.trim_end().chars().rev();
+    let mut last = match chars.next() {
+        Some(c) => c,
+        None => return false,
+    };
+    while is_closing(last) {
+        last = match chars.next() {
+            Some(c) => c,
+            None => return false,
+        };
+    }
+    matches!(
+        last,
+        '。' | '！' | '？' | '!' | '?' | '…' | '；' | ';' | '.'
+    )
+}
+
+/// Join hard-wrapped lines back into one paragraph. CJK lines join without a
+/// space; a word hyphenated across the break is rejoined ("constric-" +
+/// "tor" → "constrictor") unless the hyphen is part of a compound
+/// ("grown-" + "ups" → "grown-ups").
+fn reflow(lines: &[&str]) -> String {
+    let mut out = String::new();
+    for line in lines {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if out.is_empty() {
+            out.push_str(line);
+        } else {
+            join_text(&mut out, line);
+        }
+    }
+    out
+}
+
+/// Append `line` to `out` the way the two printed lines were split: CJK
+/// joins without a space, a word hyphenated across the break is rejoined
+/// ("constric-" + "tor" → "constrictor") unless the hyphen belongs to a
+/// compound ("grown-" + "ups" → "grown-ups"), and everything else gets one
+/// space.
+fn join_text(out: &mut String, line: &str) {
+    let prev = out.chars().last().expect("output is not empty");
+    let next = line.chars().next().expect("line is not empty");
+    if prev == '-' && next.is_lowercase() {
+        let fragment = out
+            .trim_end_matches('-')
+            .chars()
+            .rev()
+            .take_while(|c| c.is_alphanumeric())
+            .count();
+        if fragment >= 7 {
+            out.pop();
+        }
+        out.push_str(line);
+    } else if is_cjk(prev) && is_cjk(next) {
+        out.push_str(line);
+    } else {
+        out.push(' ');
+        out.push_str(line);
+    }
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF
+    )
 }
 
 /// A line that starts a new chapter. The whole trimmed line becomes the
@@ -319,8 +475,15 @@ fn sentence_end(chars: &[char], index: usize) -> bool {
     match chars[index] {
         '。' | '！' | '？' | '!' | '?' | '…' | '；' | ';' => true,
         // A Latin full stop only counts when it ends a word, so "e.g." and
-        // decimals are less likely to become split points.
-        '.' => chars.get(index + 1).is_none_or(|next| next.is_whitespace()),
+        // decimals are less likely to become split points. A closing quote
+        // after the stop ("...sickly.”") still ends the sentence.
+        '.' => {
+            let mut next = index + 1;
+            while next < chars.len() && is_closing(chars[next]) {
+                next += 1;
+            }
+            next >= chars.len() || chars[next].is_whitespace()
+        }
         _ => false,
     }
 }
@@ -454,5 +617,98 @@ mod tests {
         let book = parse(" \n\n \t\n", "Book");
         assert!(book.chapters.is_empty());
         assert_eq!(book.segments, 0);
+    }
+
+    #[test]
+    fn rejoins_a_sentence_broken_by_a_blank_line() {
+        let book = parse(
+            "“Once upon a time there was a little prince who lived on a planet that was scarcely any bigger\n\nthan himself, and who had need of a sheep...”",
+            "Book",
+        );
+        assert_eq!(
+            book.chapters[0].segments,
+            vec!["“Once upon a time there was a little prince who lived on a planet that was scarcely any bigger than himself, and who had need of a sheep...”"]
+        );
+    }
+
+    #[test]
+    fn a_full_stop_before_a_closing_quote_ends_a_sentence() {
+        let chars: Vec<char> = "sickly.” Make".chars().collect();
+        assert!(sentence_end(&chars, 6));
+        let chars: Vec<char> = "e.g. a word".chars().collect();
+        assert!(!sentence_end(&chars, 1));
+    }
+
+    #[test]
+    fn reflows_hard_wrapped_paragraphs() {
+        let book = parse(
+            "Once when I was six years old I saw a magnificent picture in a book, called True Stories from\n\
+             Nature, about the primeval forest. It was a picture of a boa constrictor in the act of swallowing an\n\
+             animal. Here is a copy of the drawing.\n\n\
+             In the book it said: “Boa constrictors swallow their prey whole.”",
+            "Book",
+        );
+        assert_eq!(book.chapters.len(), 1);
+        assert_eq!(
+            book.chapters[0].segments,
+            vec![
+                "Once when I was six years old I saw a magnificent picture in a book, called True Stories from Nature, about the primeval forest. It was a picture of a boa constrictor in the act of swallowing an animal. Here is a copy of the drawing.",
+                "In the book it said: “Boa constrictors swallow their prey whole.”",
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_standalone_paragraph_lines_separate() {
+        // Chinese web novels put one paragraph per line with no blank lines.
+        let book = parse("第一段。\n第二段。\n第三段。", "Book");
+        assert_eq!(
+            book.chapters[0].segments,
+            vec!["第一段。", "第二段。", "第三段。"]
+        );
+    }
+
+    #[test]
+    fn does_not_merge_long_lines_that_end_a_sentence() {
+        let first = "这是一段很长的文字，用于测试段落边界是否会被错误地合并在一起。".repeat(2);
+        let second = "这是另一段同样很长的文字，也应该保持为独立的一段。".repeat(2);
+        let book = parse(&format!("{first}\n{second}"), "Book");
+        assert_eq!(book.chapters[0].segments, vec![first, second]);
+    }
+
+    #[test]
+    fn joins_hyphenated_words_at_line_breaks() {
+        let book = parse(
+            "But since the grown-\nups were not able to understand it, they always need to have things explained.",
+            "Book",
+        );
+        assert_eq!(
+            book.chapters[0].segments,
+            vec!["But since the grown-ups were not able to understand it, they always need to have things explained."]
+        );
+    }
+
+    #[test]
+    fn rejoins_a_word_split_across_lines() {
+        let book = parse(
+            "It was a picture of a boa constric-\ntor in the act of swallowing an animal.",
+            "Book",
+        );
+        assert_eq!(
+            book.chapters[0].segments,
+            vec!["It was a picture of a boa constrictor in the act of swallowing an animal."]
+        );
+    }
+
+    #[test]
+    fn joins_wrapped_cjk_lines_without_spaces() {
+        let book = parse(
+            "键盘敲击的哒哒声在晚上十点显得格外刺耳。周明揉了揉布满血丝的眼睛，屏幕上的代码像一群\n扭曲的蚂蚁，在他模糊的视野里爬行。",
+            "Book",
+        );
+        assert_eq!(
+            book.chapters[0].segments,
+            vec!["键盘敲击的哒哒声在晚上十点显得格外刺耳。周明揉了揉布满血丝的眼睛，屏幕上的代码像一群扭曲的蚂蚁，在他模糊的视野里爬行。"]
+        );
     }
 }
