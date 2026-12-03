@@ -40,6 +40,52 @@ const MAX_CHAPTER_TITLE_CHARS: usize = 200;
 /// being a fraction of a per-segment WAV.
 const SEGMENT_BITRATE_KBPS: u32 = 128;
 
+/// A voice selector is either a saved profile id or a preset speaker encoded
+/// as `speaker:<value>`. The editor shows both in one dropdown; encoding the
+/// preset leaves the book model (and its per-segment override) unchanged.
+pub(crate) const PRESET_VOICE_PREFIX: &str = "speaker:";
+
+/// The preset speaker named by a `speaker:<value>` selector.
+pub(crate) fn preset_speaker(voice_id: &str) -> Option<&str> {
+    voice_id
+        .trim()
+        .strip_prefix(PRESET_VOICE_PREFIX)
+        .map(str::trim)
+        .filter(|speaker| !speaker.is_empty())
+}
+
+/// Resolve the book's raw parameter values against the engine manifest.
+/// The preset-voice parameter is owned by the voice selector, so it is
+/// removed here; a per-segment voice inserts it again when one is chosen.
+pub(crate) fn synthesis_params(
+    manager: &EngineManager,
+    engine_id: &str,
+    raw: &std::collections::BTreeMap<String, String>,
+) -> Result<std::collections::BTreeMap<String, serde_json::Value>> {
+    let specs = manager.parameters(engine_id)?;
+    let mut params = crate::params::resolve(&specs, raw)?;
+    if let Some(spec) = preset_param(&specs) {
+        params.remove(&spec.name);
+    }
+    Ok(params)
+}
+
+/// The engine parameter that selects a preset voice. Qwen and Ming call it
+/// `speaker`, Kokoro calls it `voice`; other choice parameters (language,
+/// num_beams, …) are not voices.
+pub(crate) fn preset_param(
+    params: &[laverock_core::ParamSpec],
+) -> Option<&laverock_core::ParamSpec> {
+    params
+        .iter()
+        .find(|p| p.name == "speaker" && !p.options.is_empty())
+        .or_else(|| {
+            params
+                .iter()
+                .find(|p| p.name == "voice" && !p.options.is_empty())
+        })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudiobookSegment {
     pub id: String,
@@ -123,6 +169,11 @@ pub struct Audiobook {
     pub engine_id: String,
     #[serde(default)]
     pub voice_id: String,
+    /// Raw engine parameter values from the editor's control grid, keyed by
+    /// manifest parameter name. Validated against the engine on save and
+    /// resolved to typed values when a segment is synthesized.
+    #[serde(default)]
+    pub params: std::collections::BTreeMap<String, String>,
     /// Saved effect preset applied to every generated segment. Empty means
     /// no chain; changing it invalidates the cached segment audio.
     #[serde(default)]
@@ -164,6 +215,8 @@ pub struct Update {
     #[serde(default)]
     pub voice_id: Option<String>,
     #[serde(default)]
+    pub params: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default)]
     pub effect_preset: Option<String>,
     #[serde(default)]
     pub paragraph_gap_ms: Option<u32>,
@@ -192,6 +245,7 @@ impl AudiobookStore {
             name,
             engine_id: clean_id(engine_id),
             voice_id: clean_id(voice_id),
+            params: std::collections::BTreeMap::new(),
             effect_preset: String::new(),
             paragraph_gap_ms: default_paragraph_gap(),
             chapter_gap_ms: default_chapter_gap(),
@@ -239,6 +293,10 @@ impl AudiobookStore {
             .effect_preset
             .as_deref()
             .is_some_and(|preset| clean_id(preset) != book.effect_preset);
+        let params_changed = patch
+            .params
+            .as_ref()
+            .is_some_and(|params| clean_params(params) != book.params);
 
         if let Some(name) = patch.name.as_deref() {
             book.name = clean_name(name)?;
@@ -248,6 +306,13 @@ impl AudiobookStore {
         }
         if let Some(voice) = patch.voice_id.as_deref() {
             book.voice_id = clean_id(voice);
+        }
+        if let Some(params) = patch.params.as_ref() {
+            book.params = clean_params(params);
+        } else if engine_changed {
+            // Parameters are engine-specific; a switch without new values
+            // must not leave the old engine's keys behind.
+            book.params.clear();
         }
         if let Some(preset) = patch.effect_preset.as_deref() {
             book.effect_preset = clean_id(preset);
@@ -265,10 +330,10 @@ impl AudiobookStore {
                 &dir,
                 &book.chapters,
                 &mut chapters,
-                engine_changed || preset_changed,
+                engine_changed || preset_changed || params_changed,
             );
             book.chapters = chapters;
-        } else if engine_changed || preset_changed {
+        } else if engine_changed || preset_changed || params_changed {
             let dir = self.dir(id)?;
             clear_generated_audio(&dir, &mut book.chapters);
         }
@@ -462,11 +527,14 @@ fn find_segment<'a>(book: &'a Audiobook, segment_id: &str) -> Option<&'a Audiobo
 }
 
 /// The reference clip handed to the engine, prepared like the synthesize
-/// endpoint prepares an uploaded prompt.
+/// endpoint prepares an uploaded prompt. A preset voice has no clip; it
+/// names an engine parameter value instead.
 pub struct Voice {
     samples: Vec<f32>,
     sample_rate: i32,
     text: Option<String>,
+    /// Engine parameter name and value for a preset voice selector.
+    preset: Option<(String, String)>,
 }
 
 fn prepare_voice(
@@ -475,11 +543,25 @@ fn prepare_voice(
     engine_id: &str,
     voice_id: &str,
 ) -> Result<Voice> {
-    if voice_id.trim().is_empty() {
+    let voice_id = voice_id.trim();
+    if voice_id.is_empty() {
         return Ok(Voice {
             samples: Vec::new(),
             sample_rate: 0,
             text: None,
+            preset: None,
+        });
+    }
+    if let Some(speaker) = preset_speaker(voice_id) {
+        let params = manager.parameters(engine_id)?;
+        let param = preset_param(&params).ok_or_else(|| {
+            CoreError::BadRequest(format!("engine {engine_id} has no preset voices"))
+        })?;
+        return Ok(Voice {
+            samples: Vec::new(),
+            sample_rate: 0,
+            text: None,
+            preset: Some((param.name.clone(), speaker.to_string())),
         });
     }
     let limit = manager.reference_limit_secs(engine_id).unwrap_or(15.0);
@@ -495,6 +577,7 @@ fn prepare_voice(
         samples: trimmed.into_owned(),
         sample_rate: rate,
         text: Some(combined.text).filter(|text| !text.trim().is_empty()),
+        preset: None,
     })
 }
 
@@ -519,6 +602,7 @@ pub fn synthesize_segment(
     default_voice: &str,
     speed: f32,
     num_steps: i32,
+    base_params: &std::collections::BTreeMap<String, serde_json::Value>,
     input: SegmentInput<'_>,
     voices: &mut HashMap<String, Voice>,
 ) -> Result<Audio> {
@@ -532,6 +616,10 @@ pub fn synthesize_segment(
         voices.insert(voice_id.clone(), voice);
     }
     let voice = &voices[&voice_id];
+    let mut params = base_params.clone();
+    if let Some((name, value)) = &voice.preset {
+        params.insert(name.clone(), serde_json::Value::String(value.clone()));
+    }
     let request = SynthRequest {
         text: input.text.trim().to_string(),
         prompt_text: voice.text.clone(),
@@ -539,7 +627,7 @@ pub fn synthesize_segment(
         prompt_sr: voice.sample_rate,
         speed,
         num_steps,
-        params: Default::default(),
+        params,
         input_samples: Vec::new(),
         input_sr: 0,
         progress: None,
@@ -590,6 +678,10 @@ pub fn synthesize(
     }
     let defaults = manager.manifest_defaults(&engine_id)?;
     chain.validate()?;
+    // Book-level controls come from the same manifest parameter list the
+    // synthesize page renders; missing values take the manifest default.
+    let params = synthesis_params(manager, &engine_id, &book.params)?;
+    let (speed, num_steps) = crate::params::speed_and_steps(&params, &defaults);
 
     // Targets are resolved up front so progress can report a stable total.
     let targets: Vec<(usize, usize)> = book
@@ -624,8 +716,9 @@ pub fn synthesize(
                 chain,
                 &engine_id,
                 &book.voice_id,
-                defaults.speed,
-                defaults.num_steps,
+                speed,
+                num_steps,
+                &params,
                 SegmentInput {
                     text: &segment.text,
                     voice_id: &segment.voice_id,
@@ -1086,6 +1179,23 @@ fn clean_id(raw: &str) -> String {
     raw.trim().chars().take(64).collect()
 }
 
+/// Keep raw engine parameters to a sane size. Empty values are dropped so
+/// the manifest default applies instead of an empty string.
+fn clean_params(
+    raw: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    raw.iter()
+        .filter(|(key, value)| !key.trim().is_empty() && !value.trim().is_empty())
+        .take(64)
+        .map(|(key, value)| {
+            (
+                key.trim().chars().take(64).collect(),
+                value.trim().chars().take(4_000).collect(),
+            )
+        })
+        .collect()
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1289,6 +1399,37 @@ mod tests {
     }
 
     #[test]
+    fn changing_engine_params_invalidates_audio() {
+        let (store, dir) = store("params");
+        let mut book = store.create("Book", "", "").unwrap();
+        book = store
+            .update(
+                &book.id,
+                Update {
+                    chapters: Some(vec![chapter("c1", "One", vec![segment("s1", "hello")])]),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        write_audio(&store, &mut book, "s1", &[0.1; 800]);
+        let updated = store
+            .update(
+                &book.id,
+                Update {
+                    params: Some(std::collections::BTreeMap::from([(
+                        "instruct".to_string(),
+                        "a warm narrator".to_string(),
+                    )])),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.params["instruct"], "a warm narrator");
+        assert!(updated.chapters[0].segments[0].tts_path.is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn assembles_chapters_with_gaps_and_marks() {
         let (store, dir) = store("assemble");
         let mut book = store.create("Book", "", "").unwrap();
@@ -1372,5 +1513,44 @@ mod tests {
         assert_eq!((start, end), (0, 1_500));
         assert!(tag.windows(9).any(|w| w == "第二章".as_bytes()));
         assert!(tag.windows(4).any(|w| w == b"CTOC"));
+    }
+
+    fn choice(name: &str, values: &[&str]) -> laverock_core::ParamSpec {
+        let mut spec = laverock_core::ParamSpec::new(
+            name,
+            "",
+            laverock_core::ParamKind::Choice,
+            serde_json::Value::String(values.first().copied().unwrap_or("").to_string()),
+            "",
+        );
+        spec.options = values
+            .iter()
+            .map(|value| laverock_core::ParamOption {
+                label: laverock_core::Localized::Text((*value).to_string()),
+                value: (*value).to_string(),
+            })
+            .collect();
+        spec
+    }
+
+    #[test]
+    fn parses_preset_voice_selectors() {
+        assert_eq!(preset_speaker("speaker:Vivian"), Some("Vivian"));
+        assert_eq!(preset_speaker(" speaker: Uncle_Fu "), Some("Uncle_Fu"));
+        assert_eq!(preset_speaker("speaker:"), None);
+        assert_eq!(preset_speaker("p1796258076-defe"), None);
+        assert_eq!(preset_speaker(""), None);
+    }
+
+    #[test]
+    fn finds_the_engine_preset_voice_parameter() {
+        // Qwen and Ming name it `speaker`, Kokoro names it `voice`; other
+        // choice parameters must not be mistaken for voices.
+        let params = vec![choice("speed", &[]), choice("speaker", &["Vivian"])];
+        assert_eq!(preset_param(&params).unwrap().name, "speaker");
+        let params = vec![choice("voice", &["af_heart"])];
+        assert_eq!(preset_param(&params).unwrap().name, "voice");
+        let params = vec![choice("language", &["zh", "en"])];
+        assert!(preset_param(&params).is_none());
     }
 }

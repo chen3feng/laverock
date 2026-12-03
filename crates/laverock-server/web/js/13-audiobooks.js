@@ -65,36 +65,66 @@ function renderBookGrid() {
   }
 }
 
-// A saved voice is a reference clip, so only cloning engines can use one.
-// Preset, custom_voice and voice_design engines synthesize from their own
-// speaker or description; listing profiles there would let a book point at
-// a voice the engine ignores.
+// The preset-voice choice parameter an engine declares. Qwen and Ming call
+// it `speaker`, Kokoro calls it `voice`; other choice parameters (language,
+// num_beams, …) are not voices.
+function presetVoiceParam(engine) {
+  const params = (engine && engine.parameters) || [];
+  return params.find((p) => p.name === 'speaker' && (p.options || []).length)
+    || params.find((p) => p.name === 'voice' && (p.options || []).length)
+    || null;
+}
+
+// Voices offered for an engine: its preset speakers, plus saved reference
+// voices when it can clone. A saved voice is a reference clip, so a preset
+// or voice_design engine cannot use one.
+function engineVoiceOptions(engine) {
+  const out = [];
+  const preset = presetVoiceParam(engine);
+  if (preset) {
+    for (const o of preset.options) {
+      out.push({ value: 'speaker:' + o.value, label: paramOptionLabel(o), preset: true });
+    }
+  }
+  if (engineUsesClone(engine)) {
+    for (const p of profiles) out.push({ value: p.id, label: p.name, preset: false });
+  }
+  return out;
+}
+
 function fillBookVoiceSelect(sel, engineId, selected, defaultLabel) {
-  if (!sel) return false;
-  const clone = engineUsesClone(engines.find((e) => e.id === engineId));
+  if (!sel) return [];
+  const options = engineVoiceOptions(engines.find((e) => e.id === engineId));
   sel.innerHTML = '';
   const none = document.createElement('option');
   none.value = '';
   none.textContent = t(defaultLabel || 'audiobooks.voice.default');
   sel.appendChild(none);
-  if (clone) {
-    for (const p of profiles) {
-      const o = document.createElement('option');
-      o.value = p.id;
-      o.textContent = p.name;
-      sel.appendChild(o);
+  const add = (list, parent) => {
+    for (const o of list) {
+      const el = document.createElement('option');
+      el.value = o.value;
+      el.textContent = o.label;
+      parent.appendChild(el);
     }
-    // A stale saved choice is kept as an option so opening the editor never
-    // silently rewrites it.
-    if (selected && !profiles.some((p) => p.id === selected)) {
-      const o = document.createElement('option');
-      o.value = selected;
-      o.textContent = selected;
-      sel.appendChild(o);
-    }
+  };
+  const presets = options.filter((o) => o.preset);
+  const saved = options.filter((o) => !o.preset);
+  if (presets.length && saved.length) {
+    const presetGroup = document.createElement('optgroup');
+    presetGroup.label = t('audiobooks.voice.presets');
+    add(presets, presetGroup);
+    sel.appendChild(presetGroup);
+    const savedGroup = document.createElement('optgroup');
+    savedGroup.label = t('audiobooks.voice.saved');
+    add(saved, savedGroup);
+    sel.appendChild(savedGroup);
+  } else {
+    add(options, sel);
   }
-  sel.value = clone && selected ? selected : '';
-  return clone;
+  const values = options.map((o) => o.value);
+  sel.value = values.includes(selected) ? selected : '';
+  return values;
 }
 
 // The engine the editor is actually showing. A freshly imported book has no
@@ -158,6 +188,28 @@ function fillBookPickers(book, engineSel, voiceSel, presetSel) {
   }
 }
 
+// The engine's manifest parameters, minus the preset-voice choice: that one
+// is presented in the voice dropdown instead of the control grid.
+function bookParamSpecs(engine) {
+  const preset = presetVoiceParam(engine);
+  return ((engine && engine.parameters) || []).filter((p) => !preset || p.name !== preset.name);
+}
+
+// Render the same control grid the synthesize page uses, then apply the
+// book's saved raw values (manifest defaults fill the rest).
+function renderBookEngineParams(engineId, values) {
+  const host = $('bookEngineParams');
+  if (!host) return;
+  renderParamGrid(host, bookParamSpecs(engines.find((e) => e.id === engineId)), 'book-param-');
+  if (!values) return;
+  for (const el of host.querySelectorAll('[data-param][data-type]')) {
+    const key = el.dataset.param;
+    if (!(key in values)) continue;
+    if (el.dataset.type === 'bool') el.checked = String(values[key]) === 'true';
+    else el.value = values[key];
+  }
+}
+
 function openBook(book) {
   currentBook = book;
   bookDraft = cloneBook(book);
@@ -165,6 +217,7 @@ function openBook(book) {
   $('bookEditor').hidden = false;
   $('bookTitle').value = book.name;
   fillBookPickers(book, $('bookEngine'), $('bookVoice'), $('bookPreset'));
+  renderBookEngineParams(bookEngineId(), bookDraft.params);
   $('bookParagraphGap').value = book.paragraph_gap_ms;
   $('bookChapterGap').value = book.chapter_gap_ms;
   $('bookSynthStatus').textContent = '';
@@ -179,6 +232,7 @@ function closeBookEditor() {
   bookDraft = null;
   $('bookEditor').hidden = true;
   $('bookChapters').innerHTML = '';
+  $('bookEngineParams').innerHTML = '';
   $('bookExportResult').hidden = true;
   $('bookSynthStatus').textContent = '';
   $('bookSynthProgress').hidden = true;
@@ -359,6 +413,7 @@ function collectBookEditor() {
   bookDraft.name = $('bookTitle').value;
   bookDraft.engine_id = $('bookEngine').value;
   bookDraft.voice_id = $('bookVoice').value;
+  bookDraft.params = collectParams('bookEngineParams');
   bookDraft.effect_preset = $('bookPreset').value;
   bookDraft.paragraph_gap_ms = Math.max(0, Number($('bookParagraphGap').value) || 0);
   bookDraft.chapter_gap_ms = Math.max(0, Number($('bookChapterGap').value) || 0);
@@ -395,6 +450,7 @@ function bookBody() {
     name: bookDraft.name,
     engine_id: bookDraft.engine_id,
     voice_id: bookDraft.voice_id,
+    params: bookDraft.params,
     effect_preset: bookDraft.effect_preset,
     paragraph_gap_ms: bookDraft.paragraph_gap_ms,
     chapter_gap_ms: bookDraft.chapter_gap_ms,
@@ -423,6 +479,7 @@ async function saveBook(silent = false) {
   currentBook = saved;
   bookDraft = cloneBook(saved);
   fillBookPickers(saved, $('bookEngine'), $('bookVoice'), $('bookPreset'));
+  renderBookEngineParams(bookEngineId(), bookDraft.params);
   $('bookTitle').value = saved.name;
   $('bookParagraphGap').value = saved.paragraph_gap_ms;
   $('bookChapterGap').value = saved.chapter_gap_ms;
@@ -438,6 +495,7 @@ async function reloadCurrentBook() {
   currentBook = await api(`/api/audiobooks/${encodeURIComponent(currentBook.id)}`);
   bookDraft = cloneBook(currentBook);
   fillBookPickers(currentBook, $('bookEngine'), $('bookVoice'), $('bookPreset'));
+  renderBookEngineParams(bookEngineId(), bookDraft.params);
   $('bookTitle').value = currentBook.name;
   $('bookParagraphGap').value = currentBook.paragraph_gap_ms;
   $('bookChapterGap').value = currentBook.chapter_gap_ms;
@@ -504,6 +562,7 @@ async function previewSegment(chapterIndex, index, button) {
           // with the editor's unsaved picks so the first audition works.
           engine_id: bookDraft.engine_id,
           voice_id: segment.voice_id || bookDraft.voice_id,
+          params: bookDraft.params,
           trim: segment.trim,
           gain_db: segment.gain_db,
         }),
@@ -875,16 +934,21 @@ $('bookEngine').onchange = () => {
   if (!bookDraft) return;
   // Keep the text typed so far; the select already holds the new engine.
   collectBookEditor();
-  if (!engineUsesClone(engines.find((e) => e.id === bookDraft.engine_id))) {
-    // Saved voices are reference clips. A preset or custom_voice engine
-    // ignores them, so drop stale picks instead of silently keeping a
-    // choice that cannot take effect.
-    bookDraft.voice_id = '';
-    for (const chapter of bookDraft.chapters) {
-      for (const segment of chapter.segments) segment.voice_id = '';
+  // A voice survives a switch only when the new engine offers it: saved
+  // profiles for cloning engines, preset speakers for preset-voice engines.
+  const offered = new Set(
+    engineVoiceOptions(engines.find((e) => e.id === bookDraft.engine_id)).map((o) => o.value));
+  if (bookDraft.voice_id && !offered.has(bookDraft.voice_id)) bookDraft.voice_id = '';
+  for (const chapter of bookDraft.chapters) {
+    for (const segment of chapter.segments) {
+      if (segment.voice_id && !offered.has(segment.voice_id)) segment.voice_id = '';
     }
   }
   fillBookVoiceSelect($('bookVoice'), bookDraft.engine_id, bookDraft.voice_id, 'audiobooks.voice.default');
+  // Parameters are engine-specific: rebuild the grid from the new manifest
+  // defaults instead of carrying the old engine's values.
+  bookDraft.params = {};
+  renderBookEngineParams(bookDraft.engine_id, null);
   renderBookChapters();
 };
 $('bookCreateCancel').onclick = () => {
