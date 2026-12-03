@@ -201,6 +201,25 @@ messages! {
     ProjectMixNoAudio = "project_mix_no_audio"
         { en: "No cue has a dub yet; generate the dub before mixing.",
           zh: "还没有任何分段生成配音；请先生成配音再混音。" },
+    AudiobookSynthNoEngine = "audiobook_synth_no_engine"
+        { en: "Choose a synthesis engine before generating the audiobook.",
+          zh: "请先选择合成引擎再生成有声书。" },
+    AudiobookSynthProgress = "audiobook_synth_progress"
+        { en: "Synthesizing segment {i}/{n}…", zh: "正在生成第 {i}/{n} 段…" },
+    AudiobookNoAudio = "audiobook_no_audio"
+        { en: "No segment has audio yet; generate the audiobook first.",
+          zh: "还没有任何分段生成音频；请先生成有声书。" },
+    AudiobookExportStage = "audiobook_export_stage"
+        { en: "Assembling the audiobook…", zh: "正在拼接整本音频…" },
+    AudiobookMp3Stage = "audiobook_mp3_stage"
+        { en: "Encoding MP3 with chapter markers…", zh: "正在编码 MP3 与章节标记…" },
+    AudiobookMp3SplitStage = "audiobook_mp3_split_stage"
+        { en: "Encoding one MP3 per chapter…", zh: "正在按章节拆分编码 MP3…" },
+    AudiobookM4bStage = "audiobook_m4b_stage"
+        { en: "Encoding M4B with chapter marks…", zh: "正在编码带章节标记的 M4B…" },
+    AudiobookM4bNoFfmpeg = "audiobook_m4b_no_ffmpeg"
+        { en: "M4B export needs ffmpeg. Install it or set its path in Settings.",
+          zh: "M4B 导出需要 ffmpeg。请安装 ffmpeg，或在设置中填写其路径。" },
     ReferenceSilent = "reference_silent"
         { en: "The reference audio is silent; record or upload a clip with speech.",
           zh: "参考音频几乎全是静音，请重新录制或上传一段有人声的音频。" },

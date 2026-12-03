@@ -7,8 +7,11 @@
 
 use laverock_core::{i18n, CoreError, Result};
 use std::{
+    fs,
+    io::{Read, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +222,160 @@ impl Ffmpeg {
         }
         Ok(())
     }
+
+    /// Encode mono PCM as an AAC `.m4b` audiobook with chapter marks.
+    ///
+    /// PCM is streamed to ffmpeg's stdin, so no intermediate WAV is written.
+    /// Chapter metadata goes through a tiny temporary text file that ffmpeg
+    /// reads as a second input.
+    pub fn encode_m4b(
+        &self,
+        pcm: &[f32],
+        sample_rate: u32,
+        title: &str,
+        chapters: &[M4bChapter<'_>],
+        output: &Path,
+    ) -> Result<()> {
+        let metadata = write_ffmetadata(title, chapters)?;
+        let sample_rate = sample_rate.max(1).to_string();
+        let mut child = Command::new(&self.ffmpeg)
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "f32le",
+                "-ar",
+                &sample_rate,
+                "-ac",
+                "1",
+                "-i",
+                "pipe:0",
+            ])
+            .arg("-i")
+            .arg(&metadata)
+            .args([
+                "-map",
+                "0:a:0",
+                "-map_metadata",
+                "1",
+                "-map_chapters",
+                "1",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-ac",
+                "1",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+            ])
+            .arg(output)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| CoreError::UserError(export_failed(format!("ffmpeg: {e}"))))?;
+
+        let stderr = child.stderr.take();
+        let reader = stderr.map(|stderr| {
+            std::thread::spawn(move || {
+                let mut stderr = stderr;
+                let mut buf = Vec::new();
+                let _ = stderr.read_to_end(&mut buf);
+                buf
+            })
+        });
+
+        let write_result = (|| -> std::io::Result<()> {
+            let stdin = child.stdin.take().expect("piped stdin");
+            let mut writer = std::io::BufWriter::new(stdin);
+            let mut chunk = Vec::with_capacity(64 * 1024);
+            for sample in pcm {
+                chunk.extend_from_slice(&sample.to_le_bytes());
+                if chunk.len() >= 64 * 1024 {
+                    writer.write_all(&chunk)?;
+                    chunk.clear();
+                }
+            }
+            if !chunk.is_empty() {
+                writer.write_all(&chunk)?;
+            }
+            writer.flush()
+        })();
+
+        let status = child.wait();
+        let stderr = reader
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        let _ = fs::remove_file(&metadata);
+
+        if let Err(e) = write_result {
+            return Err(CoreError::UserError(export_failed(format!("ffmpeg: {e}"))));
+        }
+        let status =
+            status.map_err(|e| CoreError::UserError(export_failed(format!("ffmpeg: {e}"))))?;
+        if !status.success() {
+            return Err(CoreError::UserError(export_failed(stderr_detail(&stderr))));
+        }
+        Ok(())
+    }
+}
+
+/// One chapter in an M4B export, positioned in milliseconds.
+pub struct M4bChapter<'a> {
+    pub title: &'a str,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+/// ffmpeg's `;FFMETADATA1` format. Values need backslash escaping for the
+/// characters that would otherwise end a key or a line.
+fn write_ffmetadata(title: &str, chapters: &[M4bChapter<'_>]) -> Result<PathBuf> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path =
+        std::env::temp_dir().join(format!("laverock-m4b-{}-{stamp}.txt", std::process::id()));
+    let mut text = String::from(";FFMETADATA1\n");
+    if !title.trim().is_empty() {
+        text.push_str("title=");
+        text.push_str(&ffmetadata_escape(title.trim()));
+        text.push('\n');
+    }
+    for chapter in chapters {
+        if chapter.end_ms <= chapter.start_ms {
+            continue;
+        }
+        text.push_str("[CHAPTER]\nTIMEBASE=1/1000\n");
+        text.push_str(&format!(
+            "START={}\nEND={}\n",
+            chapter.start_ms, chapter.end_ms
+        ));
+        text.push_str("title=");
+        text.push_str(&ffmetadata_escape(chapter.title));
+        text.push('\n');
+    }
+    fs::write(&path, text)?;
+    Ok(path)
+}
+
+fn ffmetadata_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '=' => out.push_str("\\="),
+            ';' => out.push_str("\\;"),
+            '#' => out.push_str("\\#"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Inputs for [`Ffmpeg::mux_video`].
