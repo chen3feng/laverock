@@ -30,6 +30,7 @@ mod jobs;
 mod media;
 mod models;
 mod openai_compat;
+mod params;
 mod presets;
 mod profiles;
 mod projects;

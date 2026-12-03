@@ -105,11 +105,25 @@ async fn update_book(
     Path(id): Path<String>,
     Json(body): Json<Update>,
 ) -> Result<Json<Audiobook>, ApiError> {
-    if let Some(engine) = non_empty(&body.engine_id) {
-        check_engine(&state, engine)?;
+    // A voice may be validated against the engine the save is switching to,
+    // not only the one currently on disk.
+    let stored = state.audiobooks.get(&id)?;
+    let engine = non_empty(&body.engine_id)
+        .map(str::to_string)
+        .unwrap_or_else(|| stored.engine_id.clone());
+    if let Some(engine_id) = non_empty(&body.engine_id) {
+        check_engine(&state, engine_id)?;
     }
     if let Some(voice) = non_empty(&body.voice_id) {
-        check_voice(&state, voice)?;
+        check_book_voice(&state, &engine, voice)?;
+    }
+    // Engine parameters come from the same manifest list the synthesize
+    // page renders, so validate them the same way before storing.
+    if let Some(params) = &body.params {
+        if !engine.trim().is_empty() {
+            let specs = state.manager.parameters(engine.trim())?;
+            crate::params::resolve(&specs, params)?;
+        }
     }
     if let Some(preset) = non_empty(&body.effect_preset) {
         state.presets.get(preset)?;
@@ -125,7 +139,7 @@ async fn update_book(
         {
             let voice = segment.voice_id.trim();
             if !voice.is_empty() && seen.insert(voice.to_string()) {
-                check_voice(&state, voice)?;
+                check_book_voice(&state, &engine, voice)?;
             }
         }
     }
@@ -149,9 +163,36 @@ fn validate_choice(state: &AppState, engine: &str, voice: &str) -> Result<(), Ap
         check_engine(state, engine.trim())?;
     }
     if !voice.trim().is_empty() {
-        check_voice(state, voice.trim())?;
+        check_book_voice(state, engine.trim(), voice.trim())?;
     }
     Ok(())
+}
+
+/// A voice selector is a saved profile or a `speaker:<value>` preset. A
+/// preset is checked against the engine's own option list, so a stale or
+/// mistyped speaker fails the save instead of the synthesis job.
+fn check_book_voice(state: &AppState, engine: &str, voice: &str) -> Result<(), ApiError> {
+    let voice = voice.trim();
+    if voice.is_empty() {
+        return Ok(());
+    }
+    if let Some(speaker) = audiobooks::preset_speaker(voice) {
+        if engine.trim().is_empty() {
+            return Err(ApiError::bad_request(
+                "choose a synthesis engine before a preset voice",
+            ));
+        }
+        let params = state.manager.parameters(engine.trim())?;
+        let known = audiobooks::preset_param(&params)
+            .is_some_and(|param| param.options.iter().any(|option| option.value == speaker));
+        if !known {
+            return Err(ApiError::bad_request(format!(
+                "unknown preset voice for {engine}: {speaker}"
+            )));
+        }
+        return Ok(());
+    }
+    check_voice(state, voice)
 }
 
 /// `POST /api/audiobooks/{id}/synthesize` — multipart; repeated `segment`
@@ -183,6 +224,9 @@ async fn synthesize_book(
         return Err(user_error(i18n::Key::AudiobookSynthNoEngine));
     }
     check_engine(&state, &book.engine_id)?;
+    // Resolve the book's parameters before starting the job, so a bad value
+    // fails the request instead of every segment.
+    audiobooks::synthesis_params(&state.manager, &book.engine_id, &book.params)?;
     let mut voices = HashSet::new();
     for segment in book
         .chapters
@@ -196,7 +240,7 @@ async fn synthesize_book(
             segment.voice_id.trim()
         };
         if !voice.is_empty() && voices.insert(voice.to_string()) {
-            check_voice(&state, voice)?;
+            check_book_voice(&state, &book.engine_id, voice)?;
         }
     }
     let chain = if book.effect_preset.trim().is_empty() {
@@ -489,6 +533,9 @@ struct PreviewRequest {
     engine_id: String,
     #[serde(default)]
     voice_id: String,
+    /// Unsaved engine parameter values from the editor's control grid.
+    #[serde(default)]
+    params: std::collections::BTreeMap<String, String>,
     #[serde(default = "default_trim")]
     trim: bool,
     #[serde(default)]
@@ -534,7 +581,7 @@ async fn preview_segment(
         body.voice_id.trim().to_string()
     };
     if !voice_id.is_empty() {
-        check_voice(&state, &voice_id)?;
+        check_book_voice(&state, &engine_id, &voice_id)?;
     }
     let chain = if book.effect_preset.trim().is_empty() {
         EffectChain::default()
@@ -545,8 +592,11 @@ async fn preview_segment(
     let manager = state.manager.clone();
     let profiles = state.profiles.clone();
     let default_voice = book.voice_id.clone();
+    let raw_params = body.params.clone();
     let audio = tokio::task::spawn_blocking(move || {
         let defaults = manager.manifest_defaults(&engine_id)?;
+        let params = audiobooks::synthesis_params(&manager, &engine_id, &raw_params)?;
+        let (speed, num_steps) = crate::params::speed_and_steps(&params, &defaults);
         let mut voices = HashMap::new();
         audiobooks::synthesize_segment(
             &manager,
@@ -554,8 +604,9 @@ async fn preview_segment(
             &chain,
             &engine_id,
             &default_voice,
-            defaults.speed,
-            defaults.num_steps,
+            speed,
+            num_steps,
+            &params,
             audiobooks::SegmentInput {
                 text: &text,
                 voice_id: &voice_id,
