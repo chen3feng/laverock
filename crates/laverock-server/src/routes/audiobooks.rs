@@ -262,25 +262,41 @@ async fn synthesize_book(
         .into_response())
 }
 
-/// `POST /api/audiobooks/{id}/export` — multipart `format=wav|mp3`.
+/// `POST /api/audiobooks/{id}/export` — multipart `format=wav|mp3` and an
+/// optional `bitrate` in kbps for the lossy formats.
 async fn export_book(
     State(state): State<AppState>,
     Path(id): Path<String>,
     mut multipart: Multipart,
 ) -> Result<Response, ApiError> {
     let mut format = String::new();
+    let mut bitrate = audiobooks::SEGMENT_BITRATE_KBPS;
     while let Some(field) = multipart
         .next_field()
         .await
         .map_err(|e| ApiError::bad_request(format!("malformed multipart: {e}")))?
     {
-        if field.name() == Some("format") {
-            format = field
-                .text()
-                .await
-                .map_err(|e| ApiError::bad_request(format!("bad format field: {e}")))?
-                .trim()
-                .to_ascii_lowercase();
+        match field.name() {
+            Some("format") => {
+                format = field
+                    .text()
+                    .await
+                    .map_err(|e| ApiError::bad_request(format!("bad format field: {e}")))?
+                    .trim()
+                    .to_ascii_lowercase();
+            }
+            Some("bitrate") => {
+                let raw = field
+                    .text()
+                    .await
+                    .map_err(|e| ApiError::bad_request(format!("bad bitrate field: {e}")))?;
+                if let Ok(value) = raw.trim().parse::<u32>() {
+                    // The segment cache is the source for exports, so a
+                    // higher bitrate would only re-encode it.
+                    bitrate = audiobooks::clamp_export_bitrate(value);
+                }
+            }
+            _ => {}
         }
     }
     if format.is_empty() {
@@ -355,7 +371,7 @@ async fn export_book(
             "mp3" => {
                 let stage = i18n::Message::new(i18n::Key::AudiobookMp3Stage).render(lang);
                 worker.emit("stage", serde_json::json!({ "message": stage }));
-                audiobooks::export_mp3(&audio, &book.name, &marks).and_then(|bytes| {
+                audiobooks::export_mp3(&audio, &book.name, &marks, bitrate).and_then(|bytes| {
                     store
                         .write_export(&id, "book.mp3", "mp3", &book.name, &bytes)
                         .map(|_| ())
@@ -364,7 +380,7 @@ async fn export_book(
             "mp3-split" => {
                 let stage = i18n::Message::new(i18n::Key::AudiobookMp3SplitStage).render(lang);
                 worker.emit("stage", serde_json::json!({ "message": stage }));
-                match audiobooks::export_mp3_chapters(&audio, &marks)
+                match audiobooks::export_mp3_chapters(&audio, &marks, bitrate)
                     .and_then(|files| crate::zipstore::zip_store(&files).map_err(CoreError::from))
                 {
                     Ok(bytes) => store
@@ -409,6 +425,7 @@ async fn export_book(
                         audio.sample_rate.max(1) as u32,
                         &book.name,
                         &chapters,
+                        bitrate,
                         &tmp,
                     )
                     .and_then(|_| {

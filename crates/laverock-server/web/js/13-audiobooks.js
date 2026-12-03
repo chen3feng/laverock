@@ -606,12 +606,25 @@ async function exportBook() {
         { value: 'm4b', label: t('audiobooks.export.m4b') },
         { value: 'wav', label: t('audiobooks.export.wav') },
       ],
+    }, {
+      type: 'select',
+      name: 'bitrate',
+      label: t('audiobooks.export.bitrate'),
+      value: '128',
+      // The segment cache is 128 kbps, so a higher export bitrate would only
+      // re-encode it. Lower values are for distribution copies.
+      options: [16, 24, 32, 48, 64, 96, 128].map((kbps) => ({
+        value: String(kbps),
+        label: `${kbps} kbps`,
+      })),
+      hint: t('audiobooks.export.bitrate_hint'),
     }],
   });
   if (!dialog || !dialog.ok) return;
   const format = dialog.values.format || 'mp3';
   const fd = new FormData();
   fd.append('format', format);
+  fd.append('bitrate', dialog.values.bitrate || '128');
   const progress = $('bookSynthProgress');
   const status = $('bookSynthStatus');
   const button = $('bookExport');

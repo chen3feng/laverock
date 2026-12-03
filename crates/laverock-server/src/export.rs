@@ -235,6 +235,26 @@ mod tests {
     }
 
     #[test]
+    fn a_lower_bitrate_makes_a_smaller_file() {
+        let samples: Vec<f32> = (0..48_000)
+            .map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 24_000.0).sin() * 0.5)
+            .collect();
+        let audio = Audio {
+            samples,
+            sample_rate: 24_000,
+            channels: 1,
+        };
+        let low = audio_to_mp3_at(&audio, 16).expect("low bitrate");
+        let high = audio_to_mp3_at(&audio, 128).expect("high bitrate");
+        assert!(
+            low.len() < high.len(),
+            "16 kbps should be smaller than 128 kbps: {} vs {}",
+            low.len(),
+            high.len()
+        );
+    }
+
+    #[test]
     fn resample_preserves_length_ratio() {
         let pcm = vec![0.0f32; 24_000]; // one mono second
         let out = resample_linear(&pcm, 1, 24_000, 48_000);
