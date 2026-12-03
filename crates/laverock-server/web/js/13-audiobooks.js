@@ -497,7 +497,10 @@ async function previewSegment(chapterIndex, index, button) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: segment.text,
-          voice_id: segment.voice_id,
+          // A freshly imported book is saved without an engine; preview
+          // with the editor's unsaved picks so the first audition works.
+          engine_id: bookDraft.engine_id,
+          voice_id: segment.voice_id || bookDraft.voice_id,
           trim: segment.trim,
           gain_db: segment.gain_db,
         }),
