@@ -465,6 +465,11 @@ async fn segment_audio(
 #[derive(Debug, Deserialize)]
 struct PreviewRequest {
     text: String,
+    /// Engine picked in the editor. A newly imported book is still
+    /// engine-less on disk until the first save, so preview must accept
+    /// the unsaved choice instead of failing on the stored book.
+    #[serde(default)]
+    engine_id: String,
     #[serde(default)]
     voice_id: String,
     #[serde(default = "default_trim")]
@@ -487,10 +492,15 @@ async fn preview_segment(
     Json(body): Json<PreviewRequest>,
 ) -> Result<Response, ApiError> {
     let book = state.audiobooks.get(&id)?;
-    if book.engine_id.trim().is_empty() {
+    let engine_id = if body.engine_id.trim().is_empty() {
+        book.engine_id.trim().to_string()
+    } else {
+        body.engine_id.trim().to_string()
+    };
+    if engine_id.is_empty() {
         return Err(user_error(i18n::Key::AudiobookSynthNoEngine));
     }
-    check_engine(&state, &book.engine_id)?;
+    check_engine(&state, &engine_id)?;
     let text = body.text.trim().to_string();
     if text.is_empty() {
         return Err(ApiError::bad_request("segment text is empty"));
@@ -517,7 +527,6 @@ async fn preview_segment(
 
     let manager = state.manager.clone();
     let profiles = state.profiles.clone();
-    let engine_id = book.engine_id.clone();
     let default_voice = book.voice_id.clone();
     let audio = tokio::task::spawn_blocking(move || {
         let defaults = manager.manifest_defaults(&engine_id)?;
