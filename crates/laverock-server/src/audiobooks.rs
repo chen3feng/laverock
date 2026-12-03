@@ -13,7 +13,7 @@
 //! voice, trim, gain, engine or effect preset changes.
 
 use crate::{
-    export::{audio_to_mp3, audio_to_mp3_at},
+    export::audio_to_mp3_at,
     profiles::ProfileStore,
     reference::{is_valid_id, new_id, write_atomic},
 };
@@ -37,8 +37,16 @@ const MAX_SEGMENT_CHARS: usize = 20_000;
 const MAX_CHAPTER_TITLE_CHARS: usize = 200;
 /// Segment caches are speech, mono, and often 16/24 kHz; 128 kbps keeps the
 /// cache from becoming the quality ceiling for final exports while still
-/// being a fraction of a per-segment WAV.
-const SEGMENT_BITRATE_KBPS: u32 = 128;
+/// being a fraction of a per-segment WAV. Exports default to this bitrate and
+/// are capped by it: re-encoding the cache higher adds no information.
+pub(crate) const SEGMENT_BITRATE_KBPS: u32 = 128;
+/// Exports may go lower than the cache for distribution, but not below this.
+pub(crate) const MIN_EXPORT_BITRATE_KBPS: u32 = 16;
+
+/// Keep a requested export bitrate within what the segment cache can supply.
+pub(crate) fn clamp_export_bitrate(requested: u32) -> u32 {
+    requested.clamp(MIN_EXPORT_BITRATE_KBPS, SEGMENT_BITRATE_KBPS)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudiobookSegment {
@@ -770,15 +778,24 @@ pub fn export_wav(audio: &Audio) -> Result<Vec<u8>> {
 /// Encode the assembled track as MP3 with ID3v2.4 chapter frames (`CHAP`
 /// plus an ordered `CTOC` table of contents). Players that understand
 /// chapters show the book's structure; others simply play the file.
-pub fn export_mp3(audio: &Audio, title: &str, marks: &[ChapterMark]) -> Result<Vec<u8>> {
-    let mp3 = audio_to_mp3(audio)?;
+pub fn export_mp3(
+    audio: &Audio,
+    title: &str,
+    marks: &[ChapterMark],
+    bitrate_kbps: u32,
+) -> Result<Vec<u8>> {
+    let mp3 = audio_to_mp3_at(audio, bitrate_kbps)?;
     Ok(prepend_id3_chapters(&mp3, title, marks))
 }
 
 /// Encode each chapter as its own MP3, ready to be zipped. The chapter gaps
 /// are omitted, so every file starts with speech. Names are numbered and
 /// keep the chapter title where possible.
-pub fn export_mp3_chapters(audio: &Audio, marks: &[ChapterMark]) -> Result<Vec<(String, Vec<u8>)>> {
+pub fn export_mp3_chapters(
+    audio: &Audio,
+    marks: &[ChapterMark],
+    bitrate_kbps: u32,
+) -> Result<Vec<(String, Vec<u8>)>> {
     let rate = audio.sample_rate.max(1) as u32;
     let mut files = Vec::with_capacity(marks.len());
     for (index, mark) in marks.iter().enumerate() {
@@ -792,7 +809,7 @@ pub fn export_mp3_chapters(audio: &Audio, marks: &[ChapterMark]) -> Result<Vec<(
         let chapter = Audio::mono(audio.samples[start..end].to_vec(), audio.sample_rate);
         files.push((
             chapter_file_name(index, &mark.title),
-            audio_to_mp3(&chapter)?,
+            audio_to_mp3_at(&chapter, bitrate_kbps)?,
         ));
     }
     Ok(files)
@@ -1119,6 +1136,13 @@ mod tests {
             title: title.into(),
             segments,
         }
+    }
+
+    #[test]
+    fn clamps_export_bitrate_to_the_segment_cache() {
+        assert_eq!(clamp_export_bitrate(8), MIN_EXPORT_BITRATE_KBPS);
+        assert_eq!(clamp_export_bitrate(64), 64);
+        assert_eq!(clamp_export_bitrate(320), SEGMENT_BITRATE_KBPS);
     }
 
     /// Write a WAV cache directly. The exact samples matter to the assembly

@@ -234,6 +234,7 @@ impl Ffmpeg {
         sample_rate: u32,
         title: &str,
         chapters: &[M4bChapter<'_>],
+        bitrate_kbps: u32,
         output: &Path,
     ) -> Result<()> {
         let metadata = write_ffmetadata(title, chapters)?;
@@ -263,15 +264,10 @@ impl Ffmpeg {
                 "1",
                 "-c:a",
                 "aac",
-                "-b:a",
-                "128k",
-                "-ac",
-                "1",
-                "-movflags",
-                "+faststart",
-                "-f",
-                "mp4",
             ])
+            .arg("-b:a")
+            .arg(format!("{bitrate_kbps}k"))
+            .args(["-ac", "1", "-movflags", "+faststart", "-f", "mp4"])
             .arg(output)
             .stdin(Stdio::piped())
             .stderr(Stdio::piped())
