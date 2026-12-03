@@ -7713,9 +7713,47 @@ function renderBookGrid() {
   }
 }
 
+// A saved voice is a reference clip, so only cloning engines can use one.
+// Preset, custom_voice and voice_design engines synthesize from their own
+// speaker or description; listing profiles there would let a book point at
+// a voice the engine ignores.
+function fillBookVoiceSelect(sel, engineId, selected, defaultLabel) {
+  if (!sel) return false;
+  const clone = engineUsesClone(engines.find((e) => e.id === engineId));
+  sel.innerHTML = '';
+  const none = document.createElement('option');
+  none.value = '';
+  none.textContent = t(defaultLabel || 'audiobooks.voice.default');
+  sel.appendChild(none);
+  if (clone) {
+    for (const p of profiles) {
+      const o = document.createElement('option');
+      o.value = p.id;
+      o.textContent = p.name;
+      sel.appendChild(o);
+    }
+    // A stale saved choice is kept as an option so opening the editor never
+    // silently rewrites it.
+    if (selected && !profiles.some((p) => p.id === selected)) {
+      const o = document.createElement('option');
+      o.value = selected;
+      o.textContent = selected;
+      sel.appendChild(o);
+    }
+  }
+  sel.value = clone && selected ? selected : '';
+  return clone;
+}
+
+// The engine the editor is actually showing. A freshly imported book has no
+// engine on disk yet, while its select already points at the first one.
+function bookEngineId() {
+  const sel = $('bookEngine');
+  return (sel && sel.value) || (bookDraft && bookDraft.engine_id) || '';
+}
+
 // Speech engines, saved voices and effect presets. The empty value means
-// "engine default" / "no chain". A stale saved choice is kept as an option
-// so opening the editor never silently rewrites it.
+// "engine default" / "no chain".
 function fillBookPickers(book, engineSel, voiceSel, presetSel) {
   if (!engineSel) return;
   const speech = engines.filter(
@@ -7743,26 +7781,7 @@ function fillBookPickers(book, engineSel, voiceSel, presetSel) {
     engineSel.value = book.engine_id;
   }
 
-  voiceSel.innerHTML = '';
-  const none = document.createElement('option');
-  none.value = '';
-  none.textContent = t('audiobooks.voice.default');
-  voiceSel.appendChild(none);
-  for (const p of profiles) {
-    const o = document.createElement('option');
-    o.value = p.id;
-    o.textContent = p.name;
-    voiceSel.appendChild(o);
-  }
-  if (book.voice_id) {
-    if (!profiles.some((p) => p.id === book.voice_id)) {
-      const o = document.createElement('option');
-      o.value = book.voice_id;
-      o.textContent = book.voice_id;
-      voiceSel.appendChild(o);
-    }
-    voiceSel.value = book.voice_id;
-  }
+  fillBookVoiceSelect(voiceSel, engineSel.value, book.voice_id, 'audiobooks.voice.default');
 
   if (!presetSel) return;
   presetSel.innerHTML = '';
@@ -7949,23 +7968,7 @@ function bookSegmentRow(segment, chapterIndex, index) {
   applyI18n(row);
   row.querySelector('.book-seg-text').value = segment.text || '';
   const voice = row.querySelector('.book-seg-voice');
-  const none = document.createElement('option');
-  none.value = '';
-  none.textContent = t('audiobooks.segment.voice.default');
-  voice.appendChild(none);
-  for (const p of profiles) {
-    const o = document.createElement('option');
-    o.value = p.id;
-    o.textContent = p.name;
-    voice.appendChild(o);
-  }
-  if (segment.voice_id && !profiles.some((p) => p.id === segment.voice_id)) {
-    const o = document.createElement('option');
-    o.value = segment.voice_id;
-    o.textContent = segment.voice_id;
-    voice.appendChild(o);
-  }
-  voice.value = segment.voice_id || '';
+  fillBookVoiceSelect(voice, bookEngineId(), segment.voice_id, 'audiobooks.segment.voice.default');
 
   row.querySelector('.seg-preview').onclick = (e) => previewSegment(chapterIndex, index, e.currentTarget);
   row.querySelector('.seg-play').onclick = () => playBookSegment(segment.id);
@@ -8512,6 +8515,25 @@ $('newBookBtn').onclick = () => {
   $('newBookCard').hidden = false;
   fillBookPickers({ engine_id: '', voice_id: '' }, $('bookNewEngine'), $('bookNewVoice'));
   $('bookCreateHint').textContent = '';
+};
+$('bookNewEngine').onchange = () => {
+  fillBookVoiceSelect($('bookNewVoice'), $('bookNewEngine').value, '', 'audiobooks.voice.default');
+};
+$('bookEngine').onchange = () => {
+  if (!bookDraft) return;
+  // Keep the text typed so far; the select already holds the new engine.
+  collectBookEditor();
+  if (!engineUsesClone(engines.find((e) => e.id === bookDraft.engine_id))) {
+    // Saved voices are reference clips. A preset or custom_voice engine
+    // ignores them, so drop stale picks instead of silently keeping a
+    // choice that cannot take effect.
+    bookDraft.voice_id = '';
+    for (const chapter of bookDraft.chapters) {
+      for (const segment of chapter.segments) segment.voice_id = '';
+    }
+  }
+  fillBookVoiceSelect($('bookVoice'), bookDraft.engine_id, bookDraft.voice_id, 'audiobooks.voice.default');
+  renderBookChapters();
 };
 $('bookCreateCancel').onclick = () => {
   $('newBookCard').hidden = true;
