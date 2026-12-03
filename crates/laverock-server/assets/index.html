@@ -3114,7 +3114,16 @@ function showDialog({ title, message = '', fields = [], okText, danger = false }
         input.dataset.field = f.name;
         input.dataset.fieldType = f.type || 'text';
       }
-      wrap.appendChild(input);
+      if (f.type === 'checkbox') {
+        // A checkbox reads "☑ label"; the label-above-input layout used for
+        // text fields would put the box under the label.
+        wrap.style.display = 'flex';
+        wrap.style.alignItems = 'center';
+        wrap.style.gap = '8px';
+        wrap.insertBefore(input, label);
+      } else {
+        wrap.appendChild(input);
+      }
       if (after) wrap.appendChild(after);
       appendHint(wrap, f);
       host.appendChild(wrap);
