@@ -95,6 +95,9 @@ function bookCardEl(bookId) {
 }
 
 function bookCurrentTime(player) {
+  // While a seek is loading, the old audio's currentTime belongs to another
+  // segment; show the requested position instead.
+  if (player.pendingTime !== null) return player.pendingTime;
   const segment = player.segments[player.index];
   return segment ? segment.start + (player.audio.currentTime || 0) : 0;
 }
@@ -139,6 +142,7 @@ async function setBookSegment(index, offset, play) {
   const segment = player.segments[player.index];
   const token = (player.loadToken || 0) + 1;
   player.loadToken = token;
+  player.pendingTime = segment.start + offset;
   let blob;
   try {
     const res = await fetch(
@@ -163,8 +167,11 @@ async function setBookSegment(index, offset, play) {
     audio.addEventListener('loadedmetadata', () => {
       if (bookPlayer !== player) return;
       try { audio.currentTime = offset; } catch (_) { /* ignore */ }
+      player.pendingTime = null;
       updateBookPlayerUI();
     }, { once: true });
+  } else {
+    player.pendingTime = null;
   }
   if (play) audio.play().catch(() => {});
   updateBookPlayerUI();
@@ -193,6 +200,7 @@ function playBook(book, autoplay = true) {
     seeking: false,
     objectUrl: '',
     loadToken: 0,
+    pendingTime: null,
   };
   audio.onplay = () => {
     if (bookPlayer && bookPlayer.audio === audio) {
