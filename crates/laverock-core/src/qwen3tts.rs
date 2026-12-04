@@ -248,6 +248,19 @@ impl SpeechEngine for Qwen3TtsEngine {
         let stderr_bytes = stderr_handle.join().unwrap_or_default();
 
         if !status.success() {
+            // PyTorch's static destructors can segfault while the runner is
+            // exiting, after it has already closed a complete WAV. A
+            // readable, non-empty output is a successful synthesis; a crash
+            // before the write leaves nothing usable and still reports the
+            // exit. This keeps one bad teardown from aborting a whole book.
+            if let Ok(bytes) = std::fs::read(&out_wav) {
+                if let Ok((samples, sample_rate)) = decode_wav(&bytes) {
+                    if !samples.is_empty() {
+                        let _ = std::fs::remove_dir_all(&tmp);
+                        return Ok(Audio::mono(samples, sample_rate));
+                    }
+                }
+            }
             let stderr = String::from_utf8_lossy(&stderr_bytes);
             let mut tail: String = stderr
                 .lines()
