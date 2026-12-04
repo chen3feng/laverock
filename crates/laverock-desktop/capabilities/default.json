@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The UI is served by the local server over HTTP. Only the export save commands are exposed to that origin, so the SPA can pick a destination before an export and write the finished file there.",
+  "description": "The UI is served by the local server over HTTP. Only the export and update commands are exposed to that origin: the SPA picks a save destination before an export, and checks/downloads desktop updates.",
   "windows": ["main"],
   "remote": {
     "urls": ["http://127.0.0.1:8787", "http://localhost:8787"]
@@ -9,6 +9,9 @@
   "permissions": [
     "allow-pick-export-path",
     "allow-clear-export-path",
-    "allow-save-export"
+    "allow-save-export",
+    "allow-check-update",
+    "allow-install-update",
+    "allow-update-progress"
   ]
 }

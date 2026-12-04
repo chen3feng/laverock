@@ -27,6 +27,17 @@ pub enum ProxyMode {
     Direct,
 }
 
+/// Which release channel the update check follows. While the app is in
+/// alpha every release is a pre-release, so pre-release is the default;
+/// stable-only users are not offered alpha builds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    #[default]
+    Prerelease,
+    Stable,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -54,6 +65,8 @@ pub struct Settings {
     /// UI language: "" follows the browser, otherwise a code such as
     /// `zh` or `en`. Only the web UI interprets it.
     pub language: String,
+    /// Whether update checks may offer pre-release versions.
+    pub update_channel: UpdateChannel,
 }
 
 impl Settings {
@@ -299,6 +312,7 @@ mod tests {
             workspace_dir: "  ".into(),
             ffmpeg_path: "  ".into(),
             language: String::new(),
+            update_channel: UpdateChannel::default(),
         }
         .normalize()
         .expect("valid settings");
@@ -348,6 +362,7 @@ mod tests {
             workspace_dir: String::new(),
             ffmpeg_path: String::new(),
             language: String::new(),
+            update_channel: UpdateChannel::default(),
         };
         let env = settings.download_env(None);
         let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());

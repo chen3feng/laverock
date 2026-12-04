@@ -197,3 +197,28 @@ CI 会在 macOS、Linux、Windows 上运行以上检查，然后在 Ubuntu 上�
 模型与 SenseVoice 启动服务端，执行 `scripts/smoke-test.sh`、
 `scripts/e2e-test.sh` 和 Playwright 界面测试。推送 `v*` 标签（或手动触发 Release
 workflow）会构建 macOS 与 Windows 安装包并附加到 release。
+
+桌面端通过 Tauri updater 插件自动更新。Release workflow 会签名 updater 产物并生成
+`latest.json`，然后上传到一个固定 release，保证检查地址不变：
+
+```text
+https://github.com/chen3feng/laverock/releases/download/updater/latest.json
+```
+
+正式版发布会同时刷新该 release 上的 `latest-stable.json`；预发布版不会动它。
+应用「设置 → 关于 → 更新通道」决定读取哪个清单。项目还在 alpha 阶段时保持
+「包含预发布版本」即可——在第一个正式版发布前，稳定清单并不存在。
+
+签名密钥是 minisign 密钥对。生成方式：
+
+```bash
+npx -y @tauri-apps/cli@2 signer generate -w ~/.tauri/laverock.key
+```
+
+把公钥写进 `crates/laverock-desktop/tauri.conf.json` 的
+`plugins.updater.pubkey`，把私钥保存为 Actions secret
+`TAURI_SIGNING_PRIVATE_KEY`。如果生成时设置了密码，还要保存
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；当前密钥没有密码。私钥丢失后，
+已安装的客户端将无法验证新版本，
+只能手动重装。macOS 包目前是 ad-hoc 签名，修改签名相关配置后请在真机上
+用两个版本做一次应用内更新验证再发布。

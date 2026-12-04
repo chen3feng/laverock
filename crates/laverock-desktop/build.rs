@@ -8,6 +8,9 @@ fn main() {
             "pick_export_path",
             "clear_export_path",
             "save_export",
+            "check_update",
+            "install_update",
+            "update_progress",
         ]),
     ))
     .expect("failed to run tauri-build");

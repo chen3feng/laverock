@@ -30,6 +30,10 @@ base64 = "0.22"
 rusty_mp3 = "1.0.5"
 tokio-stream = "0.1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# Update manifest check for the web UI. The desktop shell uses the Tauri
+# updater plugin instead; both read the same latest.json.
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+semver = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

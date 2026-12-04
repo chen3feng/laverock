@@ -72,6 +72,7 @@ async function boot() {
   restoreMusicDraft();
   restoreConvertDraft();
   showPage(currentPage());
+  scheduleUpdateCheck();
 }
 
 wireDraftPersistence();

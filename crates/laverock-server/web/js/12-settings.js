@@ -120,10 +120,12 @@ async function loadSettingsPage() {
   if (!session.loopback) {
     $('downloadSettings').hidden = true;
     $('phoneSettings').hidden = false;
+    $('updateChannelRow').hidden = true;
     return;
   }
   $('downloadSettings').hidden = false;
   $('phoneSettings').hidden = true;
+  $('updateChannelRow').hidden = false;
   loadSystem();
   try {
     const s = await api('/api/settings');
@@ -135,6 +137,7 @@ async function loadSettingsPage() {
     setPreset('pip', s.pip_index || '', PIP_PRESETS);
     $('workspaceDir').value = s.workspace_dir || '';
     $('ffmpegPath').value = s.ffmpeg_path || '';
+    $('updateChannel').value = s.update_channel || 'prerelease';
     setFfmpegHint(s.ffmpeg_bin || '');
     $('pathModels').textContent = s.models_dir || '—';
     $('pathTools').textContent = s.tools_dir || (t("ui.not_found"));
@@ -158,6 +161,7 @@ $('saveSettings').onclick = async () => {
     workspace_dir: $('workspaceDir').value.trim(),
     ffmpeg_path: $('ffmpegPath').value.trim(),
     language: localStorage.getItem('laverock.lang') || '',
+    update_channel: $('updateChannel').value,
   };
   try {
     const saved = await api('/api/settings', {

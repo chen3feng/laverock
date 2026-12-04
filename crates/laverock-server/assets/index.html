@@ -105,6 +105,18 @@
   .prompt-box { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .fileinfo { font-size: 12.5px; color: var(--muted); }
   .actions { display: flex; gap: 12px; align-items: center; margin-top: 4px; flex-wrap: wrap; }
+  a.ghost {
+    display: inline-block; background: var(--panel2); border: 1px solid var(--line);
+    color: var(--text); border-radius: 10px; padding: 11px 20px;
+    font-weight: 600; text-decoration: none;
+  }
+  .update-banner {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 10px 28px; font-size: 13px;
+    background: color-mix(in srgb, var(--accent2) 14%, var(--panel));
+    border-bottom: 1px solid var(--line);
+  }
+  .update-banner .spacer { flex: 1; }
   #status { font-size: 13px; color: var(--muted); min-height: 20px; }
   #status.err { color: var(--danger); }
   #status.ok { color: var(--ok); }
@@ -559,6 +571,12 @@
 </aside>
 
 <main class="content">
+  <div class="update-banner" id="updateBanner" hidden>
+    <span id="updateBannerText"></span>
+    <span class="spacer"></span>
+    <button class="ghost small" id="updateBannerAction" type="button"></button>
+    <button class="ghost small" id="updateBannerDismiss" type="button" data-i18n="update.dismiss">忽略</button>
+  </div>
   <div class="wrap">
 
     <!-- ================= 合成 ================= -->
@@ -1199,6 +1217,24 @@
       <div class="card">
         <label data-i18n="about">关于</label>
         <div class="hint">Laverock <span id="aboutVersion">…</span> · MIT · <span data-i18n="about.suffix">所有推理都在本机完成。</span></div>
+        <div id="updateChannelRow" style="margin-top:16px" hidden>
+          <label for="updateChannel" data-i18n="update.channel">更新通道</label>
+          <select id="updateChannel">
+            <option value="prerelease" data-i18n="update.channel.prerelease">包含预发布版本</option>
+            <option value="stable" data-i18n="update.channel.stable">仅正式版本</option>
+          </select>
+          <div class="hint" data-i18n="update.channel.hint">预发布版本包含 alpha / beta；选择「仅正式版本」后，在下一个正式版发布前不会收到更新。</div>
+        </div>
+        <div class="hint" id="updateStatus" style="margin-top:12px"></div>
+        <div class="actions" style="margin-top:10px">
+          <button class="ghost" id="checkUpdate" type="button" data-i18n="update.check">检查更新</button>
+          <button id="installUpdate" type="button" data-i18n="update.install" hidden>下载并安装</button>
+          <a class="ghost" id="downloadUpdate" href="https://github.com/chen3feng/laverock/releases" target="_blank" rel="noopener" hidden data-i18n="update.download">前往下载</a>
+        </div>
+        <div id="updateProgressWrap" hidden style="margin-top:10px">
+          <div class="pbar"><div class="pbar-fill" id="updateProgressBar"></div></div>
+          <div class="pbar-label"><span id="updateProgressText"></span><b id="updateProgressPct"></b></div>
+        </div>
       </div>
     </section>
 
@@ -1921,6 +1957,19 @@ addI18n({
     'about': '关于', 'about.suffix': '所有推理都在本机完成。',
     'language': '界面语言', 'lang.system': '跟随系统', 'lang.zh': '中文', 'lang.en': 'English',
     'language.hint': '跟随系统时按浏览器语言自动选择；选择会保存在本设备。',
+    'update.channel': '更新通道',
+    'update.channel.prerelease': '包含预发布版本',
+    'update.channel.stable': '仅正式版本',
+    'update.channel.hint': '预发布版本包含 alpha / beta；选择「仅正式版本」后，在下一个正式版发布前不会收到更新。',
+    'update.channel_saved': '更新通道已保存',
+    'update.check': '检查更新', 'update.checking': '正在检查…',
+    'update.available': '发现新版本 {version}', 'update.up_to_date': '已是最新版本',
+    'update.no_stable': '还没有正式版本可更新',
+    'update.install': '下载并安装', 'update.download': '前往下载',
+    'update.downloading': '正在下载 {percent}%', 'update.downloading_unknown': '正在下载…',
+    'update.installed': '更新已安装', 'update.restart': '正在重启应用…',
+    'update.failed': '检查更新失败：', 'update.banner': 'Laverock {version} 已发布',
+    'update.dismiss': '忽略',
   },
   en: {
     'settings.title': 'Settings',
@@ -1953,6 +2002,19 @@ addI18n({
     'about': 'About', 'about.suffix': 'all inference runs on this machine.',
     'language': 'Interface language', 'lang.system': 'Follow system', 'lang.zh': '中文', 'lang.en': 'English',
     'language.hint': 'Follow system uses the browser language; the choice is saved on this device.',
+    'update.channel': 'Update channel',
+    'update.channel.prerelease': 'Include pre-releases',
+    'update.channel.stable': 'Stable releases only',
+    'update.channel.hint': 'Pre-releases include alpha / beta builds. With "stable releases only", you will not see an update until the next stable release ships.',
+    'update.channel_saved': 'Update channel saved',
+    'update.check': 'Check for updates', 'update.checking': 'Checking…',
+    'update.available': 'Version {version} is available', 'update.up_to_date': 'You are up to date',
+    'update.no_stable': 'No stable release is available yet',
+    'update.install': 'Download and install', 'update.download': 'Download',
+    'update.downloading': 'Downloading {percent}%', 'update.downloading_unknown': 'Downloading…',
+    'update.installed': 'Update installed', 'update.restart': 'Restarting…',
+    'update.failed': 'Update check failed: ', 'update.banner': 'Laverock {version} is available',
+    'update.dismiss': 'Dismiss',
   },
 });
 
@@ -7208,10 +7270,12 @@ async function loadSettingsPage() {
   if (!session.loopback) {
     $('downloadSettings').hidden = true;
     $('phoneSettings').hidden = false;
+    $('updateChannelRow').hidden = true;
     return;
   }
   $('downloadSettings').hidden = false;
   $('phoneSettings').hidden = true;
+  $('updateChannelRow').hidden = false;
   loadSystem();
   try {
     const s = await api('/api/settings');
@@ -7223,6 +7287,7 @@ async function loadSettingsPage() {
     setPreset('pip', s.pip_index || '', PIP_PRESETS);
     $('workspaceDir').value = s.workspace_dir || '';
     $('ffmpegPath').value = s.ffmpeg_path || '';
+    $('updateChannel').value = s.update_channel || 'prerelease';
     setFfmpegHint(s.ffmpeg_bin || '');
     $('pathModels').textContent = s.models_dir || '—';
     $('pathTools').textContent = s.tools_dir || (t("ui.not_found"));
@@ -7246,6 +7311,7 @@ $('saveSettings').onclick = async () => {
     workspace_dir: $('workspaceDir').value.trim(),
     ffmpeg_path: $('ffmpegPath').value.trim(),
     language: localStorage.getItem('laverock.lang') || '',
+    update_channel: $('updateChannel').value,
   };
   try {
     const saved = await api('/api/settings', {
@@ -10354,6 +10420,213 @@ if (!window.isSecureContext) {
 $('toolRun').onclick = runTools;
 $('toolCancel').onclick = cancelTools;
 
+// ---------------------------------------------------------------- updates
+//
+// The desktop shell installs updates through the Tauri updater plugin. A
+// browser (or a paired phone) cannot, so it asks the server, which reads
+// the same GitHub manifest and reports whether a newer build exists.
+// Both paths share the settings card and the top banner.
+
+const UPDATE_CHECKED_KEY = 'laverock.updateCheckedAt';
+const UPDATE_DISMISSED_KEY = 'laverock.updateDismissed';
+const UPDATE_CHECK_INTERVAL = 24 * 60 * 60 * 1000;
+const RELEASES_URL = 'https://github.com/chen3feng/laverock/releases';
+
+let updateInfo = null;
+
+function updateChannelValue() {
+  return ($('updateChannel') && $('updateChannel').value) || 'prerelease';
+}
+
+// The desktop command needs the channel, and it cannot read the server's
+// settings store itself. Load them once on loopback (the desktop origin).
+async function updateChannelForCheck() {
+  if (serverSettings && serverSettings.update_channel) return serverSettings.update_channel;
+  if (session.loopback) {
+    try {
+      serverSettings = await api('/api/settings');
+      return serverSettings.update_channel || 'prerelease';
+    } catch (_) { /* fall back to the default channel */ }
+  }
+  return 'prerelease';
+}
+
+function updateLatest(info) {
+  return info ? (info.version || info.latest || null) : null;
+}
+
+function updateAvailable(info) {
+  if (!info) return false;
+  // The desktop command returns an update object or null; the server
+  // endpoint returns an explicit `available` flag.
+  return typeof info.available === 'boolean' ? info.available : true;
+}
+
+function hideUpdateBanner() {
+  $('updateBanner').hidden = true;
+}
+
+function showUpdateBanner(latest, desktop) {
+  if (localStorage.getItem(UPDATE_DISMISSED_KEY) === latest) return;
+  $('updateBannerText').textContent = t('update.banner', { version: latest });
+  $('updateBannerAction').textContent = desktop ? t('update.install') : t('update.download');
+  $('updateBanner').hidden = false;
+}
+
+function renderUpdate(info, { silent = false, error = null } = {}) {
+  const status = $('updateStatus');
+  const latest = updateLatest(info);
+  const available = updateAvailable(info);
+  const desktop = isDesktopApp();
+
+  $('installUpdate').hidden = !(desktop && available);
+  $('downloadUpdate').hidden = !(available && !desktop);
+  $('downloadUpdate').href = (info && info.url) || RELEASES_URL;
+
+  if (error) {
+    if (!silent) {
+      status.className = 'hint err';
+      status.textContent = t('update.failed') + error;
+    }
+    hideUpdateBanner();
+    return;
+  }
+
+  if (available && latest) {
+    status.className = 'hint ok';
+    status.textContent = t('update.available', { version: latest });
+    showUpdateBanner(latest, desktop);
+  } else {
+    status.className = 'hint';
+    status.textContent = info && info.reason === 'no_stable_release'
+      ? t('update.no_stable')
+      : t('update.up_to_date');
+    if (silent) status.textContent = '';
+    hideUpdateBanner();
+  }
+}
+
+async function checkForUpdates({ silent = false } = {}) {
+  const button = $('checkUpdate');
+  if (!silent) {
+    button.disabled = true;
+    $('updateStatus').className = 'hint';
+    $('updateStatus').textContent = t('update.checking');
+    $('updateProgressWrap').hidden = true;
+  }
+  try {
+    let info;
+    if (isDesktopApp()) {
+      const channel = await updateChannelForCheck();
+      info = await tauriInvoke('check_update', { allowPrerelease: channel !== 'stable' });
+    } else {
+      info = await api('/api/update');
+    }
+    updateInfo = info;
+    localStorage.setItem(UPDATE_CHECKED_KEY, String(Date.now()));
+    renderUpdate(info, { silent });
+  } catch (e) {
+    updateInfo = null;
+    renderUpdate(null, { silent, error: e.message });
+  } finally {
+    if (!silent) button.disabled = false;
+  }
+}
+
+async function installUpdate() {
+  if (!isDesktopApp()) return;
+  const button = $('installUpdate');
+  button.disabled = true;
+  $('checkUpdate').disabled = true;
+  $('updateProgressWrap').hidden = false;
+  $('updateProgressBar').classList.add('indeterminate');
+  $('updateProgressBar').style.width = '';
+  $('updateProgressText').textContent = t('update.downloading_unknown');
+  $('updateProgressPct').textContent = '';
+  $('updateStatus').className = 'hint';
+  $('updateStatus').textContent = '';
+
+  let timer = null;
+  try {
+    timer = setInterval(async () => {
+      try {
+        const p = await tauriInvoke('update_progress');
+        const pct = p.percent == null ? null : Math.round(p.percent);
+        if (pct == null) {
+          $('updateProgressBar').classList.add('indeterminate');
+          $('updateProgressBar').style.width = '';
+          $('updateProgressText').textContent = t('update.downloading_unknown');
+          $('updateProgressPct').textContent = '';
+        } else {
+          $('updateProgressBar').classList.remove('indeterminate');
+          $('updateProgressBar').style.width = pct + '%';
+          $('updateProgressText').textContent = t('update.downloading', { percent: pct });
+          $('updateProgressPct').textContent = pct + '%';
+        }
+      } catch (_) { /* the app may be restarting */ }
+    }, 400);
+    await tauriInvoke('install_update');
+    // The app normally restarts (macOS) or exits (Windows) here. If the
+    // command returns, the new bundle is in place but the page is stale.
+    $('updateProgressText').textContent = t('update.installed');
+    $('updateStatus').className = 'hint ok';
+    $('updateStatus').textContent = t('update.restart');
+  } catch (e) {
+    $('updateProgressWrap').hidden = true;
+    $('updateStatus').className = 'hint err';
+    $('updateStatus').textContent = t('update.failed') + e.message;
+    $('downloadUpdate').hidden = false;
+  } finally {
+    if (timer) clearInterval(timer);
+    button.disabled = false;
+    $('checkUpdate').disabled = false;
+  }
+}
+
+// Auto-check once a day, after the first paint. Manual checks always run.
+function scheduleUpdateCheck() {
+  const last = Number(localStorage.getItem(UPDATE_CHECKED_KEY) || 0);
+  if (Date.now() - last < UPDATE_CHECK_INTERVAL) return;
+  setTimeout(() => checkForUpdates({ silent: true }), 3000);
+}
+
+$('checkUpdate').onclick = () => checkForUpdates();
+$('installUpdate').onclick = installUpdate;
+$('downloadUpdate').href = RELEASES_URL;
+
+$('updateBannerAction').onclick = () => {
+  if (isDesktopApp() && updateInfo) {
+    installUpdate();
+  } else {
+    window.open((updateInfo && updateInfo.url) || RELEASES_URL, '_blank', 'noopener');
+  }
+};
+$('updateBannerDismiss').onclick = () => {
+  const latest = updateLatest(updateInfo);
+  if (latest) localStorage.setItem(UPDATE_DISMISSED_KEY, latest);
+  hideUpdateBanner();
+};
+
+$('updateChannel').onchange = async () => {
+  if (!serverSettings) return;
+  const status = $('updateStatus');
+  try {
+    serverSettings = await api('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...serverSettings, update_channel: updateChannelValue() }),
+    });
+    status.className = 'hint ok';
+    status.textContent = t('update.channel_saved');
+    toast(t('update.channel_saved'));
+    // The other channel may answer differently.
+    checkForUpdates();
+  } catch (e) {
+    status.className = 'hint err';
+    status.textContent = t('update.failed') + e.message;
+  }
+};
+
 // ---------------------------------------------------------------- routing / boot
 
 function currentPage() {
@@ -10428,6 +10701,7 @@ async function boot() {
   restoreMusicDraft();
   restoreConvertDraft();
   showPage(currentPage());
+  scheduleUpdateCheck();
 }
 
 wireDraftPersistence();

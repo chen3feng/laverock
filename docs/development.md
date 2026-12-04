@@ -225,3 +225,32 @@ with the small ZipVoice model plus SenseVoice and exercises it with
 `scripts/smoke-test.sh`, `scripts/e2e-test.sh` and the Playwright UI test.
 Pushing a `v*` tag (or dispatching the Release workflow) builds the macOS
 and Windows installers and attaches them to the release.
+
+The desktop app updates itself through the Tauri updater plugin. The
+workflow signs the updater artifacts and writes `latest.json`, then
+publishes it to a fixed release so the URL stays the same:
+
+```text
+https://github.com/chen3feng/laverock/releases/download/updater/latest.json
+```
+
+A stable release also refreshes `latest-stable.json` on that release;
+pre-releases leave it alone. The app's **Settings → About → Update
+channel** selects which manifest it reads. While the project is in alpha,
+keep the channel on pre-release — there is no stable manifest until the
+first stable release ships.
+
+The signing key is a minisign keypair. Generate one with
+
+```bash
+npx -y @tauri-apps/cli@2 signer generate -w ~/.tauri/laverock.key
+```
+
+put the public key in `crates/laverock-desktop/tauri.conf.json`
+(`plugins.updater.pubkey`), and store the private key as the
+`TAURI_SIGNING_PRIVATE_KEY` Actions secret. If you set a password, store
+it as `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` too; the current key has none.
+If the key is lost, installed
+apps can no longer verify new releases and users must reinstall manually.
+macOS bundles are ad-hoc signed, so after changing the signing setup do a
+real two-release update test on a Mac before publishing.

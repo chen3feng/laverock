@@ -95,5 +95,23 @@
       <div class="card">
         <label data-i18n="about">关于</label>
         <div class="hint">Laverock <span id="aboutVersion">…</span> · MIT · <span data-i18n="about.suffix">所有推理都在本机完成。</span></div>
+        <div id="updateChannelRow" style="margin-top:16px" hidden>
+          <label for="updateChannel" data-i18n="update.channel">更新通道</label>
+          <select id="updateChannel">
+            <option value="prerelease" data-i18n="update.channel.prerelease">包含预发布版本</option>
+            <option value="stable" data-i18n="update.channel.stable">仅正式版本</option>
+          </select>
+          <div class="hint" data-i18n="update.channel.hint">预发布版本包含 alpha / beta；选择「仅正式版本」后，在下一个正式版发布前不会收到更新。</div>
+        </div>
+        <div class="hint" id="updateStatus" style="margin-top:12px"></div>
+        <div class="actions" style="margin-top:10px">
+          <button class="ghost" id="checkUpdate" type="button" data-i18n="update.check">检查更新</button>
+          <button id="installUpdate" type="button" data-i18n="update.install" hidden>下载并安装</button>
+          <a class="ghost" id="downloadUpdate" href="https://github.com/chen3feng/laverock/releases" target="_blank" rel="noopener" hidden data-i18n="update.download">前往下载</a>
+        </div>
+        <div id="updateProgressWrap" hidden style="margin-top:10px">
+          <div class="pbar"><div class="pbar-fill" id="updateProgressBar"></div></div>
+          <div class="pbar-label"><span id="updateProgressText"></span><b id="updateProgressPct"></b></div>
+        </div>
       </div>
     </section>
