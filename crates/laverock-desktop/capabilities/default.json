@@ -1,7 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The UI talks to the local server over HTTP; no webview IPC permissions are granted.",
+  "description": "The UI is served by the local server over HTTP. Only the export save commands are exposed to that origin, so the SPA can pick a destination before an export and write the finished file there.",
   "windows": ["main"],
-  "permissions": []
+  "remote": {
+    "urls": ["http://127.0.0.1:8787", "http://localhost:8787"]
+  },
+  "permissions": [
+    "allow-pick-export-path",
+    "allow-clear-export-path",
+    "allow-save-export"
+  ]
 }

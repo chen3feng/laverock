@@ -30,6 +30,11 @@ const DEFAULT_URL: &str = "http://127.0.0.1:8787";
 
 struct ServerProcess(Mutex<Option<Child>>);
 
+/// Save destination chosen up front for an in-flight export. The SPA picks a
+/// path before the job starts, then asks `save_export` to write the finished
+/// file there, so no save panel appears after a long wait.
+struct PendingSave(Mutex<Option<PathBuf>>);
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
@@ -37,6 +42,12 @@ fn main() {
             None,
         ))
         .manage(ServerProcess(Mutex::new(None)))
+        .manage(PendingSave(Mutex::new(None)))
+        .invoke_handler(tauri::generate_handler![
+            pick_export_path,
+            clear_export_path,
+            save_export
+        ])
         .setup(|app| {
             let base_url = env::var("LAVEROCK_URL").unwrap_or_else(|_| DEFAULT_URL.to_string());
             let addr = parse_addr(&base_url).unwrap_or_else(|| "127.0.0.1:8787".parse().unwrap());
@@ -153,6 +164,113 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     }
     builder.build(app)?;
     Ok(())
+}
+
+/// Show the save panel before an export starts and remember the chosen path.
+/// Returns the path, or `None` when the user cancels (the export is then
+/// abandoned before any encoding work happens). Synchronous on purpose: rfd
+/// must run on the main thread, and the panel is modal anyway.
+#[tauri::command]
+fn pick_export_path(
+    suggested_name: String,
+    state: tauri::State<'_, PendingSave>,
+) -> Option<String> {
+    // Never trust a path from the page; keep only the file name.
+    let name = Path::new(&suggested_name)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "audiobook".to_string());
+
+    let mut dialog = rfd::FileDialog::new()
+        .set_can_create_directories(true)
+        .set_file_name(&name);
+    if let Some(dir) = downloads_dir() {
+        dialog = dialog.set_directory(dir);
+    }
+    let extension = Path::new(&name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    if !extension.is_empty() {
+        dialog = dialog.add_filter(extension.to_ascii_uppercase(), &[extension]);
+    }
+
+    let picked = dialog.save_file();
+    *state.0.lock().expect("pending save lock") = picked.clone();
+    picked.map(|path| path.to_string_lossy().into_owned())
+}
+
+/// Forget a pre-chosen path when the export is cancelled or fails.
+#[tauri::command]
+fn clear_export_path(state: tauri::State<'_, PendingSave>) {
+    *state.0.lock().expect("pending save lock") = None;
+}
+
+/// Write the finished export to the path chosen by `pick_export_path`.
+/// The URL is fetched from the local server and streamed to a `.part` file
+/// first, so a failed transfer never leaves a truncated file at the chosen
+/// path. Runs on a worker thread: the file can be tens of megabytes.
+#[tauri::command(async)]
+fn save_export(url: String, state: tauri::State<'_, PendingSave>) -> Result<String, String> {
+    let path = state
+        .0
+        .lock()
+        .expect("pending save lock")
+        .take()
+        .ok_or_else(|| "no save location was chosen".to_string())?;
+    if !is_loopback_http_url(&url) {
+        return Err(format!("refusing to download {url}"));
+    }
+
+    let mut part_name = path.clone().into_os_string();
+    part_name.push(".part");
+    let part = PathBuf::from(part_name);
+
+    let result = (|| -> Result<(), String> {
+        let response = ureq::get(&url)
+            .call()
+            .map_err(|e| format!("download failed: {e}"))?;
+        let mut reader = response.into_reader();
+        let mut file = std::fs::File::create(&part)
+            .map_err(|e| format!("cannot write {}: {e}", part.display()))?;
+        std::io::copy(&mut reader, &mut file).map_err(|e| format!("download failed: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("cannot finish {}: {e}", part.display()))?;
+        drop(file);
+        #[cfg(windows)]
+        let _ = std::fs::remove_file(&path);
+        std::fs::rename(&part, &path)
+            .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result.map(|()| path.to_string_lossy().into_owned())
+}
+
+/// Only the local server may be downloaded from: the SPA is served over
+/// loopback HTTP, and this keeps a compromised page from turning the shell
+/// into a file fetcher for arbitrary hosts.
+fn is_loopback_http_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn downloads_dir() -> Option<PathBuf> {
+    let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"))?;
+    let dir = PathBuf::from(home).join("Downloads");
+    dir.is_dir().then_some(dir)
 }
 
 /// Present a native "Save As" panel prefilled with the download's
@@ -389,4 +507,26 @@ fn wait_for_server(addr: SocketAddr, timeout: Duration) -> bool {
         sleep(Duration::from_millis(150));
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_http_url;
+
+    #[test]
+    fn accepts_loopback_export_urls() {
+        assert!(is_loopback_http_url(
+            "http://127.0.0.1:8787/api/audiobooks/b/files/book.mp3?v=1"
+        ));
+        assert!(is_loopback_http_url("http://localhost:8787/x"));
+        assert!(is_loopback_http_url("http://[::1]:8787/x"));
+    }
+
+    #[test]
+    fn rejects_non_loopback_urls() {
+        assert!(!is_loopback_http_url("https://127.0.0.1:8787/x"));
+        assert!(!is_loopback_http_url("http://example.com/x"));
+        assert!(!is_loopback_http_url("http://127.0.0.1.evil.com/x"));
+        assert!(!is_loopback_http_url("file:///etc/passwd"));
+    }
 }

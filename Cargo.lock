@@ -2392,6 +2392,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
+ "ureq",
 ]
 
 [[package]]
