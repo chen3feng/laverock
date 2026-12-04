@@ -300,6 +300,9 @@ $('go').onclick = async () => {
 
   const fd = new FormData();
   fd.append('text', text);
+  for (const entry of parsePronunciations($('pronounce') ? $('pronounce').value : '')) {
+    fd.append('pronounce', `${entry.from} => ${entry.to}`);
+  }
   if (isClone) {
     if (saved) {
       fd.append('profile_id', saved.id);

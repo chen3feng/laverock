@@ -334,6 +334,10 @@
   .book-seg-actions { display: flex; gap: 4px; flex-wrap: wrap; margin-left: auto; }
   .book-seg-actions button { padding: 2px 8px; font-size: 12px; line-height: 1.4; }
   .book-seg-text { min-height: 54px; padding: 7px 10px; font-size: 13.5px; }
+  .book-seg-pron summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
+  .book-seg-pron[open] summary { margin-bottom: 6px; }
+  .book-seg-pron-text { min-height: 40px; padding: 7px 10px; font-size: 12.5px; }
+  .book-seg-pron .hint { margin-top: 4px; }
   .book-seg-controls {
     display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
     font-size: 12.5px; color: var(--muted);

@@ -540,6 +540,9 @@ struct PreviewRequest {
     trim: bool,
     #[serde(default)]
     gain_db: f32,
+    /// Ad-hoc pronunciation overrides for this audition only.
+    #[serde(default)]
+    pronunciations: Vec<laverock_core::pronounce::Replacement>,
 }
 
 fn default_trim() -> bool {
@@ -593,6 +596,8 @@ async fn preview_segment(
     let profiles = state.profiles.clone();
     let default_voice = book.voice_id.clone();
     let raw_params = body.params.clone();
+    let mut pronunciations = body.pronunciations;
+    laverock_core::pronounce::sanitize(&mut pronunciations);
     let audio = tokio::task::spawn_blocking(move || {
         let defaults = manager.manifest_defaults(&engine_id)?;
         let params = audiobooks::synthesis_params(&manager, &engine_id, &raw_params)?;
@@ -609,6 +614,7 @@ async fn preview_segment(
             &params,
             audiobooks::SegmentInput {
                 text: &text,
+                pronunciations: &pronunciations,
                 voice_id: &voice_id,
                 trim: body.trim,
                 gain_db: body.gain_db,

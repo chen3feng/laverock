@@ -343,6 +343,10 @@
   .book-seg-actions { display: flex; gap: 4px; flex-wrap: wrap; margin-left: auto; }
   .book-seg-actions button { padding: 2px 8px; font-size: 12px; line-height: 1.4; }
   .book-seg-text { min-height: 54px; padding: 7px 10px; font-size: 13.5px; }
+  .book-seg-pron summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
+  .book-seg-pron[open] summary { margin-bottom: 6px; }
+  .book-seg-pron-text { min-height: 40px; padding: 7px 10px; font-size: 12.5px; }
+  .book-seg-pron .hint { margin-top: 4px; }
   .book-seg-controls {
     display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
     font-size: 12.5px; color: var(--muted);
@@ -620,6 +624,12 @@
       <div class="card">
         <label for="text" data-i18n="text.label">要合成的文字</label>
         <textarea id="text" data-i18n-ph="text.ph" placeholder="输入中文或 English 文本……"></textarea>
+      </div>
+
+      <div class="card">
+        <label for="pronounce" data-i18n="pronounce.label">发音替换（可选，仅本次合成）</label>
+        <textarea id="pronounce" rows="2" data-i18n-ph="pronounce.ph" placeholder="都城 => dū chéng 或 都{dū}城"></textarea>
+        <div class="hint" data-i18n="pronounce.hint">每行一条「原文 => 替换」，右侧可写同音字或带声调拼音（「都城 => dū chéng」「都城 => du1 cheng2」）；正文里也可内联写「都{dū}城」。只影响送入引擎的文本，界面和历史仍显示原文。</div>
       </div>
 
       <!-- Controls are generated from the engine's manifest parameters.
@@ -1390,6 +1400,9 @@ addI18n({
     'profilename.ph': '给这个声音起个名字，例如：新闻女声',
     'saveprofile': '保存声音',
     'text.label': '要合成的文字', 'text.ph': '输入中文或 English 文本……',
+    'pronounce.label': '发音替换（可选，仅本次合成）',
+    'pronounce.ph': '都城 => dū chéng 或 都{dū}城',
+    'pronounce.hint': '每行一条「原文 => 替换」，右侧可写同音字或带声调拼音（「都城 => dū chéng」「都城 => du1 cheng2」）；正文里也可内联写「都{dū}城」。只影响送入引擎的文本，界面和历史仍显示原文。',
     'go': '生成语音', 'download.wav': '下载 WAV', 'download.mp3': '下载 MP3',
     'synth.samples': '候选项',
     'synth.samples_hint': '一次生成多段候选项逐一试听，选中满意的再下载。克隆引擎会通过不同的种子/采样本产生差异。',
@@ -1412,6 +1425,9 @@ addI18n({
     'profilename.ph': 'Name this voice, e.g. News anchor',
     'saveprofile': 'Save voice',
     'text.label': 'Text to synthesize', 'text.ph': 'Type Chinese or English text…',
+    'pronounce.label': 'Pronunciation overrides (optional, this request only)',
+    'pronounce.ph': '都城 => dū chéng or 都{dū}城',
+    'pronounce.hint': 'One “original => replacement” per line. The right side may be a homophone or toned pinyin (“都城 => dū chéng”, “都城 => du1 cheng2”); you can also annotate inline as “都{dū}城”. Only the text sent to the engine changes; the UI and history keep the original.',
     'go': 'Generate', 'download.wav': 'Download WAV', 'download.mp3': 'Download MP3',
     'synth.samples': 'Takes',
     'synth.samples_hint': 'Generate several takes at once to audition side by side, then download the one you like. Cloning engines vary them via seed/sampling.',
@@ -2167,6 +2183,9 @@ addI18n({
     'audiobooks.segment.voice.default': '默认声音',
     'audiobooks.segment.trim': '裁剪首尾静音',
     'audiobooks.segment.gain': '音量 (dB)',
+    'audiobooks.segment.pronounce': '发音替换',
+    'audiobooks.segment.pronounce_ph': '都城 => dū chéng',
+    'audiobooks.segment.pronounce_hint': '每行一条「原文 => 替换」，右侧可写同音字或带声调拼音；正文里也可内联写「都{dū}城」。只影响这一段的合成，界面仍显示原文。',
     'audiobooks.segment.play': '播放这一段',
     'audiobooks.segment.preview': '合成并试听这一段（不保存）',
     'audiobooks.segment.preview_empty': '这一段还没有文字。',
@@ -2267,6 +2286,9 @@ addI18n({
     'audiobooks.segment.voice.default': 'Default voice',
     'audiobooks.segment.trim': 'Trim leading/trailing silence',
     'audiobooks.segment.gain': 'Gain (dB)',
+    'audiobooks.segment.pronounce': 'Pronunciation overrides',
+    'audiobooks.segment.pronounce_ph': '都城 => dū chéng',
+    'audiobooks.segment.pronounce_hint': 'One “original => replacement” per line; the right side may be a homophone or toned pinyin. You can also annotate inline as 都{dū}城. Only this segment’s synthesis changes; the UI keeps the original.',
     'audiobooks.segment.play': 'Play this segment',
     'audiobooks.segment.preview': 'Synthesize and preview this segment (not saved)',
     'audiobooks.segment.preview_empty': 'This segment has no text yet.',
@@ -2897,6 +2919,28 @@ async function jobSnapshot(id) {
 }
 
 const $ = (id) => document.getElementById(id);
+
+// Ad-hoc pronunciation overrides, one `原文 => 替换` per line. They are sent
+// to the engine in place of the displayed text; see pronounce.rs on the
+// server. Blank lines and `#` comments are ignored.
+function parsePronunciations(raw) {
+  const out = [];
+  for (const line of String(raw || '').split('\n')) {
+    const text = line.trim();
+    if (!text || text.startsWith('#')) continue;
+    const at = text.indexOf('=>');
+    if (at < 0) continue;
+    const from = text.slice(0, at).trim();
+    if (!from) continue;
+    out.push({ from, to: text.slice(at + 2).trim() });
+  }
+  return out;
+}
+
+function formatPronunciations(list) {
+  return (list || []).map((entry) => `${entry.from} => ${entry.to}`).join('\n');
+}
+
 const PAGES = ["synthesize", "music", "transcribe", "convert", "captures", "voices", "models", "tools", "projects", "audiobooks", "history", "settings"];
 const HF_PRESETS = [
   { value: '', labelKey: 'preset.official.hf' },
@@ -5567,6 +5611,9 @@ $('go').onclick = async () => {
 
   const fd = new FormData();
   fd.append('text', text);
+  for (const entry of parsePronunciations($('pronounce') ? $('pronounce').value : '')) {
+    fd.append('pronounce', `${entry.from} => ${entry.to}`);
+  }
   if (isClone) {
     if (saved) {
       fd.append('profile_id', saved.id);
@@ -8498,6 +8545,7 @@ function newBookSegment() {
     voice_id: '',
     trim: true,
     gain_db: 0,
+    pronunciations: [],
     tts_path: '',
     tts_duration: 0,
     status: 'pending',
@@ -8527,6 +8575,11 @@ function bookSegmentRow(segment, chapterIndex, index) {
       </div>
     </div>
     <textarea class="book-seg-text" rows="2" data-i18n-ph="audiobooks.segment.ph"></textarea>
+    <details class="book-seg-pron"${(segment.pronunciations || []).length ? ' open' : ''}>
+      <summary><span data-i18n="audiobooks.segment.pronounce">发音替换</span> <span class="hint book-seg-pron-count"></span></summary>
+      <textarea class="book-seg-pron-text" rows="2" data-i18n-ph="audiobooks.segment.pronounce_ph"></textarea>
+      <div class="hint" data-i18n="audiobooks.segment.pronounce_hint">每行一条「原文 => 替换」，只影响这一段的合成，界面仍显示原文。多音字用同音字纠正，例如「都城 => 督城」。</div>
+    </details>
     <div class="book-seg-controls">
       <label>${esc(t('audiobooks.segment.voice'))} <select class="book-seg-voice"></select></label>
       <label class="switch">
@@ -8537,6 +8590,9 @@ function bookSegmentRow(segment, chapterIndex, index) {
     </div>`;
   applyI18n(row);
   row.querySelector('.book-seg-text').value = segment.text || '';
+  row.querySelector('.book-seg-pron-text').value = formatPronunciations(segment.pronunciations);
+  row.querySelector('.book-seg-pron-count').textContent =
+    (segment.pronunciations || []).length ? `(${segment.pronunciations.length})` : '';
   const voice = row.querySelector('.book-seg-voice');
   fillBookVoiceSelect(voice, bookEngineId(), segment.voice_id, 'audiobooks.segment.voice.default');
 
@@ -8594,6 +8650,7 @@ function collectBookEditor() {
       voice_id: row.querySelector('.book-seg-voice').value,
       trim: row.querySelector('.book-seg-trim').checked,
       gain_db: Number(row.querySelector('.book-seg-gain').value) || 0,
+      pronunciations: parsePronunciations(row.querySelector('.book-seg-pron-text').value),
     }));
     return {
       id: el.dataset.id,
@@ -8627,6 +8684,7 @@ function bookBody() {
         voice_id: segment.voice_id,
         trim: segment.trim,
         gain_db: segment.gain_db,
+        pronunciations: segment.pronunciations || [],
       })),
     })),
   };
@@ -8730,6 +8788,7 @@ async function previewSegment(chapterIndex, index, button) {
           params: bookDraft.params,
           trim: segment.trim,
           gain_db: segment.gain_db,
+          pronunciations: segment.pronunciations || [],
         }),
       },
     );
