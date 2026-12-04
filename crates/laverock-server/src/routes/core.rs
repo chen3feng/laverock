@@ -15,6 +15,7 @@ pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(index))
         .route("/api/health", get(health))
+        .route("/api/update", get(update_check))
         .route("/api/engines", get(engines))
         .route("/api/engines/unload", post(unload_all))
         .route("/api/engines/{id}/unload", post(unload))
@@ -34,6 +35,19 @@ async fn health(State(state): State<AppState>) -> impl axum::response::IntoRespo
         "transcribe": state.transcriber.available(),
         "ffmpeg": ffmpeg,
     }))
+}
+
+/// Whether a newer release exists. The desktop app installs updates itself
+/// through the Tauri plugin; a browser only needs the version and a link.
+async fn update_check(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
+    let channel = state.settings.get().update_channel;
+    let status = tokio::task::spawn_blocking(move || crate::update::check(channel))
+        .await
+        .map_err(|e| ApiError::internal(format!("update check failed: {e}")))?
+        .map_err(ApiError::bad_gateway)?;
+    serde_json::to_value(status)
+        .map(Json)
+        .map_err(|e| ApiError::internal(e.to_string()))
 }
 
 async fn engines(State(state): State<AppState>) -> impl axum::response::IntoResponse {

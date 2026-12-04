@@ -43,6 +43,7 @@ mod subtitles;
 mod synth_cache;
 mod system;
 mod tools;
+mod update;
 mod zipstore;
 
 pub(crate) use routes::AppState;

@@ -118,6 +118,7 @@ fn settings_json(state: &AppState) -> serde_json::Value {
         "ffmpeg_path": settings.ffmpeg_path,
         "ffmpeg_bin": ffmpeg_bin,
         "language": settings.language,
+        "update_channel": settings.update_channel,
         "models_dir": state.models.models_dir().display().to_string(),
         "tools_dir": state.models.tools_dir().map(|p| p.display().to_string()),
         "scripts_dir": state.models.scripts_dir().map(|p| p.display().to_string()),

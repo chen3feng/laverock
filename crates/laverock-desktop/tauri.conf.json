@@ -45,6 +45,7 @@
       "../../scripts/download-yue2.sh": "scripts/download-yue2.sh",
       "../../scripts/download-minimax-music.sh": "scripts/download-minimax-music.sh"
     },
+    "createUpdaterArtifacts": true,
     "macOS": {
       "signingIdentity": "-",
       "entitlements": "entitlements.plist"
@@ -56,5 +57,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc4RkZBOUUzQUM3RkMyMUEKUldRYXduK3M0Nm4vZUdmcVYwVzZKempZcmxZMHVlUUpzeUhVcmZVbWRXZXFCODdpMU9SazBIVk8K",
+      "endpoints": [
+        "https://github.com/chen3feng/laverock/releases/download/updater/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

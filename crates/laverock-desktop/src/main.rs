@@ -15,7 +15,7 @@ use std::{
     net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -25,10 +25,31 @@ use tauri::{
     Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_updater::UpdaterExt;
 
 const DEFAULT_URL: &str = "http://127.0.0.1:8787";
+const PRERELEASE_MANIFEST: &str =
+    "https://github.com/chen3feng/laverock/releases/download/updater/latest.json";
+const STABLE_MANIFEST: &str =
+    "https://github.com/chen3feng/laverock/releases/download/updater/latest-stable.json";
+const RELEASES_URL: &str = "https://github.com/chen3feng/laverock/releases";
 
 struct ServerProcess(Mutex<Option<Child>>);
+
+/// The update returned by the last successful check. `install_update` uses
+/// it so the download always matches what the user was shown.
+struct PendingUpdate(Mutex<Option<tauri_plugin_updater::Update>>);
+
+#[derive(Clone, Default, serde::Serialize)]
+struct DownloadProgress {
+    downloaded: u64,
+    total: Option<u64>,
+}
+
+/// Download progress polled by the SPA while an update installs. Polling
+/// keeps the page on the same invoke-only surface as the export commands,
+/// instead of depending on Tauri's internal event API.
+struct UpdateProgress(Arc<Mutex<DownloadProgress>>);
 
 /// Save destination chosen up front for an in-flight export. The SPA picks a
 /// path before the job starts, then asks `save_export` to write the finished
@@ -41,19 +62,27 @@ fn main() {
             MacosLauncher::LaunchAgent,
             None,
         ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(ServerProcess(Mutex::new(None)))
         .manage(PendingSave(Mutex::new(None)))
+        .manage(PendingUpdate(Mutex::new(None)))
+        .manage(UpdateProgress(Arc::new(Mutex::new(
+            DownloadProgress::default(),
+        ))))
         .invoke_handler(tauri::generate_handler![
             pick_export_path,
             clear_export_path,
-            save_export
+            save_export,
+            check_update,
+            install_update,
+            update_progress
         ])
         .setup(|app| {
             let base_url = env::var("LAVEROCK_URL").unwrap_or_else(|_| DEFAULT_URL.to_string());
             let addr = parse_addr(&base_url).unwrap_or_else(|| "127.0.0.1:8787".parse().unwrap());
 
             if !http_ok(addr) {
-                match spawn_server(app) {
+                match spawn_server(app.handle()) {
                     Ok(child) => {
                         let state = app.state::<ServerProcess>();
                         *state.0.lock().expect("server lock") = Some(child);
@@ -105,15 +134,7 @@ fn main() {
         .expect("failed to build Laverock deskop app")
         .run(|app, event| {
             if let RunEvent::Exit = event {
-                if let Some(mut child) = app
-                    .state::<ServerProcess>()
-                    .0
-                    .lock()
-                    .expect("server lock")
-                    .take()
-                {
-                    let _ = child.kill();
-                }
+                stop_server(app);
             }
         });
 }
@@ -251,6 +272,133 @@ fn save_export(url: String, state: tauri::State<'_, PendingSave>) -> Result<Stri
     result.map(|()| path.to_string_lossy().into_owned())
 }
 
+/// Check GitHub for a newer build. `allow_prerelease` picks the manifest
+/// written by pre-release or stable publishes, so a user who only wants
+/// stable releases is never offered an alpha.
+#[tauri::command]
+async fn check_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, PendingUpdate>,
+    allow_prerelease: bool,
+) -> Result<Option<serde_json::Value>, String> {
+    let endpoint = manifest_url(allow_prerelease);
+    let endpoint = tauri::Url::parse(&endpoint).map_err(|e| e.to_string())?;
+    let updater = app
+        .updater_builder()
+        .endpoints(vec![endpoint])
+        .map_err(|e| e.to_string())?
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let update = match updater.check().await {
+        Ok(update) => update,
+        // The stable manifest does not exist until a stable release ships.
+        Err(tauri_plugin_updater::Error::ReleaseNotFound) if !allow_prerelease => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    *state.0.lock().expect("pending update lock") = update.clone();
+    Ok(update.map(|update| {
+        serde_json::json!({
+            "version": update.version,
+            "current_version": update.current_version,
+            "body": update.body,
+            "date": update.date.map(|date| date.to_string()),
+            "url": RELEASES_URL,
+        })
+    }))
+}
+
+/// The manifest for the selected channel. The environment override mirrors
+/// the server's and is handy for testing an update against a local file
+/// server (the updater only accepts HTTP in debug builds).
+fn manifest_url(allow_prerelease: bool) -> String {
+    let (key, fallback) = if allow_prerelease {
+        ("LAVEROCK_UPDATE_MANIFEST", PRERELEASE_MANIFEST)
+    } else {
+        ("LAVEROCK_UPDATE_MANIFEST_STABLE", STABLE_MANIFEST)
+    };
+    env::var(key).unwrap_or_else(|_| fallback.to_string())
+}
+
+/// Download and install the update found by `check_update`, then relaunch.
+/// Progress is exposed through `update_progress` for the page to poll.
+#[tauri::command]
+async fn install_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, PendingUpdate>,
+    progress: tauri::State<'_, UpdateProgress>,
+) -> Result<(), String> {
+    let update = state
+        .0
+        .lock()
+        .expect("pending update lock")
+        .clone()
+        .ok_or_else(|| "no update is pending".to_string())?;
+
+    let progress = progress.0.clone();
+    *progress.lock().expect("update progress lock") = DownloadProgress::default();
+
+    let bytes = update
+        .download(
+            |chunk, total| {
+                let mut progress = progress.lock().expect("update progress lock");
+                progress.downloaded += chunk as u64;
+                if total.is_some() {
+                    progress.total = total;
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // The installer replaces the sidecar server's binary too, so stop it
+    // before touching the app bundle. If installation fails, bring it back
+    // so the open page keeps working.
+    stop_server(&app);
+    if let Err(e) = update.install(&bytes) {
+        if let Ok(child) = spawn_server(&app) {
+            *app.state::<ServerProcess>().0.lock().expect("server lock") = Some(child);
+        }
+        return Err(e.to_string());
+    }
+
+    // Windows' installer exits the app after launching itself; macOS has
+    // swapped the bundle in place and needs a relaunch.
+    #[cfg(not(windows))]
+    app.restart();
+
+    #[cfg(windows)]
+    Ok(())
+}
+
+#[tauri::command]
+fn update_progress(progress: tauri::State<'_, UpdateProgress>) -> serde_json::Value {
+    let progress = progress.0.lock().expect("update progress lock");
+    let percent = progress
+        .total
+        .filter(|total| *total > 0)
+        .map(|total| (progress.downloaded as f64 / total as f64 * 100.0).min(100.0));
+    serde_json::json!({
+        "downloaded": progress.downloaded,
+        "total": progress.total,
+        "percent": percent,
+    })
+}
+
+fn stop_server(app: &tauri::AppHandle) {
+    if let Some(mut child) = app
+        .state::<ServerProcess>()
+        .0
+        .lock()
+        .expect("server lock")
+        .take()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 /// Only the local server may be downloaded from: the SPA is served over
 /// loopback HTTP, and this keeps a compromised page from turning the shell
 /// into a file fetcher for arbitrary hosts.
@@ -314,7 +462,7 @@ fn open_path(path: &Path) {
 }
 
 /// Start `laverock-server`, pointing it at the model and data directories.
-fn spawn_server(app: &tauri::App) -> Result<Child, String> {
+fn spawn_server(app: &tauri::AppHandle) -> Result<Child, String> {
     let bin = server_binary().ok_or_else(|| {
         "laverock-server not found (build it with `cargo build -p laverock-server`, \
          or set LAVEROCK_SERVER_BIN)"
@@ -367,7 +515,7 @@ fn spawn_server(app: &tauri::App) -> Result<Child, String> {
 /// Development builds share the repository's `data/` directory with the
 /// standalone server; release builds keep user data in the OS app-data
 /// directory.
-fn default_data_dir(app: &tauri::App) -> Option<PathBuf> {
+fn default_data_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
     if cfg!(debug_assertions) {
         return Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     }
