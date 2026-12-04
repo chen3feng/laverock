@@ -9,6 +9,9 @@ function showPage(page) {
   for (const p of PAGES) $('page-' + p).classList.toggle('active', p === page);
   document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.dataset.page === page));
   document.title = `${t('nav.' + page)} · Laverock`;
+  // Audiobook playback lives on the library page; leaving it should not keep
+  // audio running out of sight.
+  if (page !== 'audiobooks') stopBookPlayback();
   if (page === 'synthesize') loadRecentResults('tts', 'synthRecent', 'synthRecentTitle');
   if (page === 'music') loadRecentResults('music', 'musicRecent', 'musicRecentTitle');
   if (page === 'captures') { loadCaptures(); loadEnhanceStatus(); }

@@ -1,87 +1,75 @@
     <!-- ================= 有声书 ================= -->
     <section id="page-audiobooks" class="page">
-      <div class="page-head" style="display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap">
-        <div><h1 data-i18n="audiobooks.title">有声书</h1><p class="sub" data-i18n="audiobooks.sub">按章节组织长文本，逐段指定声音，整本导出 WAV 或带章节标记的 MP3。</p></div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="ghost" id="importBookBtn" type="button" data-i18n="audiobooks.import">导入 TXT</button>
-          <button id="newBookBtn" type="button" data-i18n="audiobooks.new">＋ 新建有声书</button>
+      <!-- Library: the only place a book can be created, imported or deleted. -->
+      <div id="bookLibrary">
+        <div class="page-head" style="display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div><h1 data-i18n="audiobooks.title">有声书</h1><p class="sub" data-i18n="audiobooks.sub">按章节组织长文本，逐段指定声音，整本导出 WAV 或带章节标记的 MP3。</p></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="ghost" id="importBookBtn" type="button" data-i18n="audiobooks.import">导入 TXT</button>
+            <button id="newBookBtn" type="button" data-i18n="audiobooks.new">＋ 新建有声书</button>
+          </div>
         </div>
+
+        <div class="book-list" id="bookGrid"></div>
+        <div class="empty" id="booksEmpty" data-i18n="audiobooks.empty" hidden>还没有有声书。点击「新建有声书」开始。</div>
       </div>
 
-      <div class="card" id="newBookCard" hidden>
-        <label for="bookName" data-i18n="audiobooks.name">书名</label>
-        <input id="bookName" type="text" data-i18n-ph="audiobooks.name.ph" placeholder="例如：小王子" />
-        <div class="row" style="margin-top:14px">
-          <div>
-            <label for="bookNewEngine" data-i18n="audiobooks.engine">合成引擎</label>
-            <select id="bookNewEngine"></select>
-          </div>
-          <div>
-            <label for="bookNewVoice" data-i18n="audiobooks.voice">默认声音</label>
-            <select id="bookNewVoice"></select>
-          </div>
+      <!-- Editor: its own view, reached from the library or after importing. -->
+      <div id="bookEditor" hidden>
+        <div class="page-head">
+          <h1 data-i18n="audiobooks.editor_title">编辑有声书</h1>
+          <p class="sub" data-i18n="audiobooks.editor_sub">编辑章节和段落；生成全部后关闭返回书库，即可整本播放和导出。</p>
         </div>
-        <div class="actions" style="margin-top:16px">
-          <button id="bookCreate" type="button" data-i18n="audiobooks.create">创建</button>
-          <button class="ghost" id="bookCreateCancel" type="button" data-i18n="cancel">取消</button>
-          <span class="hint" id="bookCreateHint"></span>
-        </div>
-      </div>
+        <div class="card">
+          <div class="project-head">
+            <input id="bookTitle" class="project-title" type="text" />
+            <span class="hint" id="bookMeta"></span>
+          </div>
+          <div class="actions">
+            <button id="bookSave" type="button" data-i18n="audiobooks.save">保存</button>
+            <button class="ghost" id="bookSynthesize" type="button" data-i18n="audiobooks.synthesize">生成全部</button>
+            <button class="ghost" id="bookSynthCancel" type="button" data-i18n="cancel" hidden>取消</button>
+            <button class="ghost" id="bookExport" type="button" data-i18n="audiobooks.export">导出…</button>
+            <button class="ghost" id="bookClose" type="button" data-i18n="audiobooks.close">关闭</button>
+          </div>
+          <progress id="bookSynthProgress" max="1" value="0" hidden></progress>
+          <div class="hint" id="bookSynthStatus"></div>
 
-      <div class="grid" id="bookGrid"></div>
-      <div class="empty" id="booksEmpty" data-i18n="audiobooks.empty" hidden>还没有有声书。点击「新建有声书」开始。</div>
+          <div class="row" style="margin-top:16px">
+            <div>
+              <label for="bookEngine" data-i18n="audiobooks.engine">合成引擎</label>
+              <select id="bookEngine"></select>
+            </div>
+            <div>
+              <label for="bookVoice" data-i18n="audiobooks.voice">默认声音</label>
+              <select id="bookVoice"></select>
+            </div>
+            <div>
+              <label for="bookPreset" data-i18n="audiobooks.preset">后期效果</label>
+              <select id="bookPreset"></select>
+            </div>
+          </div>
+          <div class="card" id="bookEngineParams" style="margin-top:14px" hidden></div>
+          <div class="row" style="margin-top:14px">
+            <div>
+              <label for="bookParagraphGap" data-i18n="audiobooks.gap.paragraph">段间距（毫秒）</label>
+              <input id="bookParagraphGap" type="number" min="0" max="5000" step="50" />
+            </div>
+            <div>
+              <label for="bookChapterGap" data-i18n="audiobooks.gap.chapter">章间距（毫秒）</label>
+              <input id="bookChapterGap" type="number" min="0" max="10000" step="100" />
+            </div>
+          </div>
 
-      <div class="card" id="bookEditor" hidden>
-        <div class="project-head">
-          <input id="bookTitle" class="project-title" type="text" />
-          <span class="hint" id="bookMeta"></span>
-        </div>
-        <div class="actions">
-          <button id="bookSave" type="button" data-i18n="audiobooks.save">保存</button>
-          <button class="ghost" id="bookImport" type="button" data-i18n="audiobooks.import">导入 TXT</button>
-          <button class="ghost" id="bookSynthesize" type="button" data-i18n="audiobooks.synthesize">生成全部</button>
-          <button class="ghost" id="bookSynthCancel" type="button" data-i18n="cancel" hidden>取消</button>
-          <button class="ghost" id="bookExport" type="button" data-i18n="audiobooks.export">导出…</button>
-          <button class="ghost danger" id="bookDelete" type="button" data-i18n="ui.delete">删除</button>
-          <button class="ghost" id="bookClose" type="button" data-i18n="audiobooks.close">关闭</button>
-        </div>
-        <progress id="bookSynthProgress" max="1" value="0" hidden></progress>
-        <div class="hint" id="bookSynthStatus"></div>
+          <div class="book-chapters" id="bookChapters"></div>
+          <button class="ghost small" id="bookAddChapter" type="button" data-i18n="audiobooks.add_chapter">＋ 添加章节</button>
 
-        <div class="row" style="margin-top:16px">
-          <div>
-            <label for="bookEngine" data-i18n="audiobooks.engine">合成引擎</label>
-            <select id="bookEngine"></select>
+          <div class="project-mix-result" id="bookExportResult" hidden>
+            <b data-i18n="audiobooks.export.result">导出文件</b>
+            <div id="bookExportLinks"></div>
           </div>
-          <div>
-            <label for="bookVoice" data-i18n="audiobooks.voice">默认声音</label>
-            <select id="bookVoice"></select>
-          </div>
-          <div>
-            <label for="bookPreset" data-i18n="audiobooks.preset">后期效果</label>
-            <select id="bookPreset"></select>
-          </div>
+          <audio id="bookSegAudio" hidden></audio>
+          <audio id="bookPreviewAudio" hidden></audio>
         </div>
-        <div class="card" id="bookEngineParams" style="margin-top:14px" hidden></div>
-        <div class="row" style="margin-top:14px">
-          <div>
-            <label for="bookParagraphGap" data-i18n="audiobooks.gap.paragraph">段间距（毫秒）</label>
-            <input id="bookParagraphGap" type="number" min="0" max="5000" step="50" />
-          </div>
-          <div>
-            <label for="bookChapterGap" data-i18n="audiobooks.gap.chapter">章间距（毫秒）</label>
-            <input id="bookChapterGap" type="number" min="0" max="10000" step="100" />
-          </div>
-        </div>
-
-        <div class="book-chapters" id="bookChapters"></div>
-        <button class="ghost small" id="bookAddChapter" type="button" data-i18n="audiobooks.add_chapter">＋ 添加章节</button>
-
-        <div class="project-mix-result" id="bookExportResult" hidden>
-          <b data-i18n="audiobooks.export.result">导出文件</b>
-          <div id="bookExportLinks"></div>
-        </div>
-        <audio id="bookSegAudio" hidden></audio>
-        <audio id="bookPreviewAudio" hidden></audio>
       </div>
     </section>
