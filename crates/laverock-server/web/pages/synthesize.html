@@ -41,6 +41,12 @@
         <textarea id="text" data-i18n-ph="text.ph" placeholder="输入中文或 English 文本……"></textarea>
       </div>
 
+      <div class="card">
+        <label for="pronounce" data-i18n="pronounce.label">发音替换（可选，仅本次合成）</label>
+        <textarea id="pronounce" rows="2" data-i18n-ph="pronounce.ph" placeholder="都城 => dū chéng 或 都{dū}城"></textarea>
+        <div class="hint" data-i18n="pronounce.hint">每行一条「原文 => 替换」，右侧可写同音字或带声调拼音（「都城 => dū chéng」「都城 => du1 cheng2」）；正文里也可内联写「都{dū}城」。只影响送入引擎的文本，界面和历史仍显示原文。</div>
+      </div>
+
       <!-- Controls are generated from the engine's manifest parameters.
            Non-diffusion engines (Qwen3-TTS) simply have none. -->
       <div class="card" id="engineParams" hidden></div>

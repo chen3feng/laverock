@@ -728,6 +728,7 @@ function newBookSegment() {
     voice_id: '',
     trim: true,
     gain_db: 0,
+    pronunciations: [],
     tts_path: '',
     tts_duration: 0,
     status: 'pending',
@@ -757,6 +758,11 @@ function bookSegmentRow(segment, chapterIndex, index) {
       </div>
     </div>
     <textarea class="book-seg-text" rows="2" data-i18n-ph="audiobooks.segment.ph"></textarea>
+    <details class="book-seg-pron"${(segment.pronunciations || []).length ? ' open' : ''}>
+      <summary><span data-i18n="audiobooks.segment.pronounce">发音替换</span> <span class="hint book-seg-pron-count"></span></summary>
+      <textarea class="book-seg-pron-text" rows="2" data-i18n-ph="audiobooks.segment.pronounce_ph"></textarea>
+      <div class="hint" data-i18n="audiobooks.segment.pronounce_hint">每行一条「原文 => 替换」，只影响这一段的合成，界面仍显示原文。多音字用同音字纠正，例如「都城 => 督城」。</div>
+    </details>
     <div class="book-seg-controls">
       <label>${esc(t('audiobooks.segment.voice'))} <select class="book-seg-voice"></select></label>
       <label class="switch">
@@ -767,6 +773,9 @@ function bookSegmentRow(segment, chapterIndex, index) {
     </div>`;
   applyI18n(row);
   row.querySelector('.book-seg-text').value = segment.text || '';
+  row.querySelector('.book-seg-pron-text').value = formatPronunciations(segment.pronunciations);
+  row.querySelector('.book-seg-pron-count').textContent =
+    (segment.pronunciations || []).length ? `(${segment.pronunciations.length})` : '';
   const voice = row.querySelector('.book-seg-voice');
   fillBookVoiceSelect(voice, bookEngineId(), segment.voice_id, 'audiobooks.segment.voice.default');
 
@@ -824,6 +833,7 @@ function collectBookEditor() {
       voice_id: row.querySelector('.book-seg-voice').value,
       trim: row.querySelector('.book-seg-trim').checked,
       gain_db: Number(row.querySelector('.book-seg-gain').value) || 0,
+      pronunciations: parsePronunciations(row.querySelector('.book-seg-pron-text').value),
     }));
     return {
       id: el.dataset.id,
@@ -857,6 +867,7 @@ function bookBody() {
         voice_id: segment.voice_id,
         trim: segment.trim,
         gain_db: segment.gain_db,
+        pronunciations: segment.pronunciations || [],
       })),
     })),
   };
@@ -960,6 +971,7 @@ async function previewSegment(chapterIndex, index, button) {
           params: bookDraft.params,
           trim: segment.trim,
           gain_db: segment.gain_db,
+          pronunciations: segment.pronunciations || [],
         }),
       },
     );

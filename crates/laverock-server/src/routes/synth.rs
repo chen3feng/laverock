@@ -58,6 +58,10 @@ async fn synthesize(
     // Raw values for manifest-declared synthesis parameters.
     let mut raw_params: std::collections::BTreeMap<String, String> =
         std::collections::BTreeMap::new();
+    // Ad-hoc `原文 => 替换` overrides, applied only to the text sent to the
+    // engine. One multipart field per entry; the displayed/history text is
+    // unchanged.
+    let mut pronunciations: Vec<laverock_core::pronounce::Replacement> = Vec::new();
 
     while let Some(field) = multipart
         .next_field()
@@ -151,6 +155,15 @@ async fn synthesize(
                     effect_preset = Some(raw.trim().to_string());
                 }
             }
+            Some("pronounce") => {
+                let raw = field
+                    .text()
+                    .await
+                    .map_err(|e| ApiError::bad_request(format!("bad pronounce field: {e}")))?;
+                if let Some(entry) = laverock_core::pronounce::parse_entry(&raw) {
+                    pronunciations.push(entry);
+                }
+            }
             Some(other) => {
                 // Anything else is a candidate engine parameter; validated
                 // against the engine's declared parameter list below.
@@ -168,6 +181,13 @@ async fn synthesize(
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())
         .ok_or_else(|| ApiError::bad_request("missing required field: text"))?;
+    laverock_core::pronounce::sanitize(&mut pronunciations);
+    // The engine speaks the overridden text; history and the result card
+    // keep the original the user typed, with inline pinyin annotations
+    // stripped back to plain characters.
+    let spoken_text = laverock_core::pronounce::apply(&text, &pronunciations)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let display_text = laverock_core::pronounce::strip_annotations(&text);
     // The voice's default chain is resolved before `profile_id` is consumed
     // below; an explicit chain or preset on the request wins over it.
     let profile_effect_preset = profile_id
@@ -274,7 +294,8 @@ async fn synthesize(
             engine_name,
             engine_kind,
             task,
-            text,
+            display_text,
+            spoken_text,
             prompt_text,
             prompt_samples,
             prompt_sr,
@@ -309,7 +330,7 @@ async fn synthesize(
     if !wants_stream {
         // Blocking inference off the async runtime.
         let request = SynthRequest {
-            text: text.clone(),
+            text: spoken_text.clone(),
             prompt_text: prompt_text.clone(),
             prompt_samples: prompt_samples.clone(),
             prompt_sr,
@@ -339,7 +360,7 @@ async fn synthesize(
             task,
             &engine_kind,
             history_route(&params).as_deref(),
-            &text,
+            &display_text,
             None,
         )?;
         return Ok((
@@ -362,7 +383,7 @@ async fn synthesize(
 
     let (tx, rx) = mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(16);
 
-    let history_text = text.clone();
+    let history_text = display_text.clone();
     tokio::task::spawn_blocking(move || {
         let tx2 = tx.clone();
         let sink: laverock_core::ProgressSink = Arc::new(move |event| {
@@ -384,7 +405,7 @@ async fn synthesize(
         // complete WAV so the result card and history still work.
         if stream_audio {
             let request = SynthRequest {
-                text: text.clone(),
+                text: spoken_text.clone(),
                 prompt_text: prompt_text.clone(),
                 prompt_samples: prompt_samples.clone(),
                 prompt_sr,
@@ -440,7 +461,7 @@ async fn synthesize(
                 }
             }
             let request = SynthRequest {
-                text: text.clone(),
+                text: spoken_text.clone(),
                 prompt_text: prompt_text.clone(),
                 prompt_samples: prompt_samples.clone(),
                 prompt_sr,
@@ -834,6 +855,7 @@ fn start_job(
     engine_kind: String,
     task: TaskKind,
     text: String,
+    spoken_text: String,
     prompt_text: Option<String>,
     prompt_samples: Vec<f32>,
     prompt_sr: i32,
@@ -891,7 +913,7 @@ fn start_job(
                 ProgressEvent::Steps(_) => {}
             });
             let request = SynthRequest {
-                text: text.clone(),
+                text: spoken_text.clone(),
                 prompt_text: prompt_text.clone(),
                 prompt_samples: prompt_samples.clone(),
                 prompt_sr,

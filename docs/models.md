@@ -357,6 +357,51 @@ When more than one is installed, the Transcribe page picks the model per run,
 live dictation keeps using SenseVoice, and the most recently installed model
 is the default for a fresh profile.
 
+## Pronunciation
+
+Engines disagree on polyphonic characters and rare characters, and the same
+word can be read differently by another engine or voice. Laverock therefore
+keeps no global pronunciation dictionary; overrides are **ad hoc per
+synthesis**:
+
+- The Synthesize page's *Pronunciation overrides* apply to that one request.
+- Each audiobook segment has its own *Pronunciation overrides*, applied only
+  to that segment; re-generate the segment after changing them.
+
+Two forms can be mixed:
+
+1. A replacement table, one `original => replacement` per line. The right side
+   may be a homophone, a synonym, or toned pinyin:
+
+   ```text
+   都城 => 督城
+   祆教 => 拜火教
+   都城 => dū chéng
+   都城 => du1 cheng2
+   ```
+
+2. Inline annotation in the text: `都{dū}城`, `都城{dū chéng}很大`. It applies
+   to the N Chinese characters immediately before the braces, where N is the
+   number of pinyin syllables; tone marks (`dū`) and tone numbers (`du1`) both
+   work.
+
+Pinyin is first converted to a common character with **exactly that reading**,
+so plain-text engines such as Qwen3 are forced to the right pronunciation. The
+built-in table covers about 800 toned syllables; a syllable without an entry
+keeps its original character, in which case write the homophone directly.
+
+Only the text handed to the engine changes. Replacement entries never appear
+in the UI or history; inline annotations are stripped from history and kept
+only in the editor. For a heteronym, a homophone works (`都城 => 督城` forces
+the dū reading of 都 without touching dōu occurrences in the same segment);
+for a rare character, a synonym works (`祆教 => 拜火教`).
+
+No engine accepts pinyin or SSML per request: the Kokoro / ZipVoice lexicons
+are model-wide dictionaries with no per-request override, and IndexTTS-2's
+inline pinyin does not work on the GGUF weights used here. Laverock therefore
+turns pinyin into homophones itself. Changing a segment's override list
+invalidates its cached audio, so it must be generated again.
+
 ## Speed
 
 Measured on a MacBook Pro: Apple M4 Pro (14-core CPU — 10 performance and

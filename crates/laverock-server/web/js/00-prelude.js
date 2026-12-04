@@ -1,4 +1,26 @@
 const $ = (id) => document.getElementById(id);
+
+// Ad-hoc pronunciation overrides, one `原文 => 替换` per line. They are sent
+// to the engine in place of the displayed text; see pronounce.rs on the
+// server. Blank lines and `#` comments are ignored.
+function parsePronunciations(raw) {
+  const out = [];
+  for (const line of String(raw || '').split('\n')) {
+    const text = line.trim();
+    if (!text || text.startsWith('#')) continue;
+    const at = text.indexOf('=>');
+    if (at < 0) continue;
+    const from = text.slice(0, at).trim();
+    if (!from) continue;
+    out.push({ from, to: text.slice(at + 2).trim() });
+  }
+  return out;
+}
+
+function formatPronunciations(list) {
+  return (list || []).map((entry) => `${entry.from} => ${entry.to}`).join('\n');
+}
+
 const PAGES = [{{page_ids}}];
 const HF_PRESETS = [
   { value: '', labelKey: 'preset.official.hf' },

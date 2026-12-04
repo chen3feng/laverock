@@ -18,8 +18,8 @@ use crate::{
     reference::{is_valid_id, new_id, write_atomic},
 };
 use laverock_core::{
-    decode_wav, encode_wav, resample_mono, trim_silence, Audio, CoreError, EffectChain,
-    EngineManager, Result, SynthRequest,
+    decode_wav, encode_wav, pronounce::Replacement, resample_mono, trim_silence, Audio, CoreError,
+    EffectChain, EngineManager, Result, SynthRequest,
 };
 use rusty_mp3::Mp3Decoder;
 use serde::{Deserialize, Serialize};
@@ -107,6 +107,11 @@ pub struct AudiobookSegment {
     pub trim: bool,
     #[serde(default)]
     pub gain_db: f32,
+    /// Ad-hoc `原文 => 替换` overrides applied only to this segment's text
+    /// before synthesis. The displayed text keeps the original wording; a
+    /// changed list invalidates the cached audio like any other edit.
+    #[serde(default)]
+    pub pronunciations: Vec<Replacement>,
     /// Server-owned: relative path of the generated WAV.
     #[serde(default)]
     pub tts_path: String,
@@ -132,6 +137,7 @@ impl Default for AudiobookSegment {
             voice_id: String::new(),
             trim: default_trim(),
             gain_db: 0.0,
+            pronunciations: Vec::new(),
             tts_path: String::new(),
             tts_duration: 0.0,
             status: default_status(),
@@ -593,6 +599,8 @@ fn prepare_voice(
 /// from the editor.
 pub struct SegmentInput<'a> {
     pub text: &'a str,
+    /// Ad-hoc pronunciation overrides for this segment only.
+    pub pronunciations: &'a [Replacement],
     pub voice_id: &'a str,
     pub trim: bool,
     pub gain_db: f32,
@@ -628,8 +636,17 @@ pub fn synthesize_segment(
     if let Some((name, value)) = &voice.preset {
         params.insert(name.clone(), serde_json::Value::String(value.clone()));
     }
+    // Only the engine sees the override; the book keeps the original text.
+    let text = input.text.trim();
+    let spoken = laverock_core::pronounce::apply(text, input.pronunciations)
+        .map_err(|e| CoreError::BadRequest(e.to_string()))?;
+    let spoken = if spoken.trim().is_empty() {
+        text.to_string()
+    } else {
+        spoken
+    };
     let request = SynthRequest {
-        text: input.text.trim().to_string(),
+        text: spoken,
         prompt_text: voice.text.clone(),
         prompt_samples: voice.samples.clone(),
         prompt_sr: voice.sample_rate,
@@ -743,6 +760,7 @@ pub fn synthesize(
                 &params,
                 SegmentInput {
                     text: &segment.text,
+                    pronunciations: &segment.pronunciations,
                     voice_id: &segment.voice_id,
                     trim: segment.trim,
                     gain_db: segment.gain_db,
@@ -1079,6 +1097,7 @@ fn normalize_chapters(chapters: &mut Vec<Chapter>) -> Result<()> {
                 .take(MAX_SEGMENT_CHARS)
                 .collect();
             segment.voice_id = clean_id(&segment.voice_id);
+            laverock_core::pronounce::sanitize(&mut segment.pronunciations);
             if !segment.gain_db.is_finite() || !(-24.0..=24.0).contains(&segment.gain_db) {
                 return Err(CoreError::BadRequest(format!(
                     "segment {}: gain must be between -24 and 24 dB",
@@ -1124,6 +1143,7 @@ fn keep_generated_audio(dir: &Path, old: &[Chapter], new: &mut [Chapter], invali
                     && prev.voice_id == segment.voice_id
                     && prev.trim == segment.trim
                     && prev.gain_db == segment.gain_db
+                    && prev.pronunciations == segment.pronunciations
             });
         // A cache from before the MP3 switch may still be a WAV; trust the
         // path recorded on the old segment.
@@ -1405,6 +1425,48 @@ mod tests {
         assert!(edited.chapters[0].segments[0].tts_path.is_empty());
         assert_eq!(edited.chapters[0].segments[0].status, "pending");
         assert!(store.segment_media(&book.id, "s1").is_err());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn changing_a_segments_pronunciations_invalidates_its_audio() {
+        let (store, dir) = store("pronounce");
+        let mut book = store.create("Book", "", "").unwrap();
+        book = store
+            .update(
+                &book.id,
+                Update {
+                    chapters: Some(vec![chapter("c1", "One", vec![segment("s1", "都城")])]),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        write_audio(&store, &mut book, "s1", &[0.1; 800]);
+
+        let overridden = store
+            .update(
+                &book.id,
+                Update {
+                    chapters: Some(vec![chapter(
+                        "c1",
+                        "One",
+                        vec![AudiobookSegment {
+                            id: "s1".into(),
+                            text: "都城".into(),
+                            pronunciations: vec![Replacement {
+                                from: "都城".into(),
+                                to: "dū chéng".into(),
+                            }],
+                            ..AudiobookSegment::default()
+                        }],
+                    )]),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        assert!(overridden.chapters[0].segments[0].tts_path.is_empty());
+        assert_eq!(overridden.chapters[0].segments[0].status, "pending");
 
         let _ = fs::remove_dir_all(dir);
     }
