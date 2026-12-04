@@ -7939,8 +7939,14 @@ function stopBookPlayback() {
 
 function toggleBookPlayback(book) {
   if (bookPlayer && bookPlayer.book.id === book.id) {
-    if (bookPlayer.playing) bookPlayer.audio.pause();
-    else bookPlayer.audio.play().catch(() => {});
+    if (bookPlayer.playing) {
+      bookPlayer.audio.pause();
+    } else if (bookCurrentTime(bookPlayer) >= bookPlayer.total - 0.5) {
+      // Pressing play at the end starts the book over.
+      setBookSegment(0, 0, true);
+    } else {
+      bookPlayer.audio.play().catch(() => {});
+    }
     return;
   }
   playBook(book);
