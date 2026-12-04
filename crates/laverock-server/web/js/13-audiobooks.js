@@ -1058,6 +1058,21 @@ function downloadBookExport(book, name) {
   link.remove();
 }
 
+// The desktop shell exposes a handful of commands to the SPA (the page is
+// served by the local HTTP server, so it is a "remote" origin to Tauri). A
+// plain browser has no __TAURI_INTERNALS__ and keeps the download behaviour.
+function tauriInvoke(command, args) {
+  const internals = window.__TAURI_INTERNALS__;
+  if (!internals || typeof internals.invoke !== 'function') {
+    return Promise.reject(new Error('not running in the desktop app'));
+  }
+  return internals.invoke(command, args);
+}
+
+function isDesktopApp() {
+  return window.isTauri === true && !!window.__TAURI_INTERNALS__;
+}
+
 // Exports either the open draft (saving it first) or a book straight from the
 // library card. The finished file is downloaded and also listed in the editor.
 async function exportBook(book = currentBook) {
@@ -1102,6 +1117,24 @@ async function exportBook(book = currentBook) {
   });
   if (!dialog || !dialog.ok) return;
   const format = dialog.values.format || 'mp3';
+  const fileName = exportFileName(format);
+  // In the desktop app, choose the destination before any encoding work:
+  // the native save panel then appears right away instead of after a long
+  // wait. Browsers keep the normal download at the end.
+  let prePicked = false;
+  let savePath = null;
+  if (isDesktopApp()) {
+    const stem = (book.name || 'audiobook').replace(/[\\/:*?"<>|]+/g, '_');
+    const suggested = exportDownloadName(stem, { name: fileName, kind: fileName.split('.').pop() });
+    try {
+      savePath = await tauriInvoke('pick_export_path', { suggestedName: suggested });
+      if (!savePath) return; // cancelled at the save panel
+      prePicked = true;
+    } catch (e) {
+      // Command unavailable: fall back to downloading when the job finishes.
+      prePicked = false;
+    }
+  }
   const fd = new FormData();
   fd.append('format', format);
   fd.append('bitrate', dialog.values.bitrate || '128');
@@ -1145,13 +1178,29 @@ async function exportBook(book = currentBook) {
       const fresh = editing
         ? currentBook
         : await api(`/api/audiobooks/${encodeURIComponent(book.id)}`);
-      if (fresh) downloadBookExport(fresh, exportFileName(format));
-      toast(t('audiobooks.export.done'));
+      if (prePicked && savePath && fresh) {
+        const url = new URL(
+          `/api/audiobooks/${encodeURIComponent(fresh.id)}/files/${encodeURIComponent(fileName)}?v=${fresh.updated_at}`,
+          location.href,
+        ).href;
+        try {
+          const saved = await tauriInvoke('save_export', { url });
+          toast(t('audiobooks.export.saved', { path: saved }));
+        } catch (e) {
+          toast(t('audiobooks.export.save_failed') + e.message, true);
+        }
+      } else if (fresh) {
+        downloadBookExport(fresh, fileName);
+        toast(t('audiobooks.export.done'));
+      }
     }
   } catch (e) {
     status.textContent = t('audiobooks.export.failed') + e.message;
     toast(t('audiobooks.export.failed') + e.message, true);
   } finally {
+    // A cancelled or failed job leaves the pre-chosen path unused; drop it
+    // so a later unrelated download cannot silently overwrite that file.
+    if (prePicked) tauriInvoke('clear_export_path').catch(() => {});
     button.disabled = false;
     if (cardButton) {
       cardButton.disabled = false;
