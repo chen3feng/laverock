@@ -662,9 +662,37 @@ pub fn synthesize_segment(
     }
 }
 
-/// Synthesize every segment with text (or only `only`) into
-/// `segments/<id>.mp3`. Finished segments are saved as they go, so a
-/// cancelled or failed run keeps the work already done.
+/// The (chapter, segment) positions a run will synthesize: spoken text only,
+/// limited to `only` when it is non-empty, otherwise every segment that is
+/// not finished. A run without an explicit list therefore resumes where the
+/// last one stopped; editing a segment clears its `tts_path`, so stale audio
+/// is never skipped by mistake.
+fn synthesis_targets(book: &Audiobook, only: &[String]) -> Vec<(usize, usize)> {
+    book.chapters
+        .iter()
+        .enumerate()
+        .flat_map(|(chapter, value)| {
+            value
+                .segments
+                .iter()
+                .enumerate()
+                .filter(|(_, segment)| !segment.text.trim().is_empty())
+                .filter(|(_, segment)| {
+                    if only.is_empty() {
+                        segment.tts_path.is_empty() || segment.status != "done"
+                    } else {
+                        only.iter().any(|id| id == &segment.id)
+                    }
+                })
+                .map(move |(segment, _)| (chapter, segment))
+        })
+        .collect()
+}
+
+/// Synthesize the segments with text that still lack finished audio (or only
+/// `only`) into `segments/<id>.mp3`. A run with no explicit list resumes:
+/// segments already marked done are skipped. Finished segments are saved as
+/// they go, so a cancelled or failed run keeps the work already done.
 ///
 /// Returns the number of segments synthesized.
 #[allow(clippy::too_many_arguments)]
@@ -692,21 +720,7 @@ pub fn synthesize(
     let (speed, num_steps) = crate::params::speed_and_steps(&params, &defaults);
 
     // Targets are resolved up front so progress can report a stable total.
-    let targets: Vec<(usize, usize)> = book
-        .chapters
-        .iter()
-        .enumerate()
-        .flat_map(|(chapter, value)| {
-            value
-                .segments
-                .iter()
-                .enumerate()
-                .map(move |(segment, value)| (chapter, segment, value))
-        })
-        .filter(|(_, _, segment)| !segment.text.trim().is_empty())
-        .filter(|(_, _, segment)| only.is_empty() || only.iter().any(|id| id == &segment.id))
-        .map(|(chapter, segment, _)| (chapter, segment))
-        .collect();
+    let targets = synthesis_targets(book, only);
     let total = targets.len();
     let mut voices: HashMap<String, Voice> = HashMap::new();
     let mut done = 0;
@@ -1391,6 +1405,43 @@ mod tests {
         assert!(edited.chapters[0].segments[0].tts_path.is_empty());
         assert_eq!(edited.chapters[0].segments[0].status, "pending");
         assert!(store.segment_media(&book.id, "s1").is_err());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_run_without_targets_resumes_unfinished_segments() {
+        let (store, dir) = store("resume");
+        let book = store.create("Book", "", "").unwrap();
+        let mut book = store
+            .update(
+                &book.id,
+                Update {
+                    chapters: Some(vec![
+                        chapter(
+                            "c1",
+                            "One",
+                            vec![
+                                segment("s1", "done"),
+                                segment("s2", "failed"),
+                                segment("s3", "   "),
+                            ],
+                        ),
+                        chapter("c2", "Two", vec![segment("s4", "pending")]),
+                    ]),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        write_audio(&store, &mut book, "s1", &[0.1; 800]);
+        book.chapters[0].segments[1].status = "failed".into();
+
+        // Done segments are skipped; failed and pending ones are retried.
+        assert_eq!(synthesis_targets(&book, &[]), vec![(0, 1), (1, 0)]);
+        // An explicit target re-runs even a finished segment.
+        assert_eq!(synthesis_targets(&book, &["s1".to_string()]), vec![(0, 0)]);
+        // Empty text is never synthesized, even when named.
+        assert!(synthesis_targets(&book, &["s3".to_string()]).is_empty());
 
         let _ = fs::remove_dir_all(dir);
     }

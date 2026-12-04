@@ -42,6 +42,21 @@ function bookTotals(book) {
   return { chapters, segments, duration };
 }
 
+// Segments that still need synthesis. A batch run with no explicit targets
+// skips segments that are already done, so this is also the resume count.
+function bookSynthCounts(book) {
+  let total = 0;
+  let remaining = 0;
+  for (const chapter of book.chapters || []) {
+    for (const segment of chapter.segments || []) {
+      if (!(segment.text || '').trim()) continue;
+      total += 1;
+      if (!segment.tts_path || segment.status !== 'done') remaining += 1;
+    }
+  }
+  return { total, remaining };
+}
+
 // ---------------------------------------------------------------- playback
 
 // Only one book plays at a time. Segments are fetched from their cached MP3
@@ -350,7 +365,11 @@ function renderBookGrid() {
   $('booksEmpty').hidden = bookList.length > 0;
   for (const book of bookList) {
     const totals = bookTotals(book);
+    const counts = bookSynthCounts(book);
     const ready = bookReady(book);
+    const hint = counts.remaining > 0
+      ? t('audiobooks.play.need_generate_n', { n: counts.remaining })
+      : t('audiobooks.play.need_generate');
     const el = document.createElement('div');
     el.className = 'book-card';
     el.dataset.id = book.id;
@@ -366,7 +385,7 @@ function renderBookGrid() {
           <button class="ghost small danger book-delete" type="button">${esc(t('ui.delete'))}</button>
         </div>
       </div>
-      ${ready ? bookPlayerHTML(book, totals) : `<div class="hint">${esc(t('audiobooks.play.need_generate'))}</div>`}`;
+      ${ready ? bookPlayerHTML(book, totals) : `<div class="hint">${esc(hint)}</div>`}`;
     el.querySelector('.book-edit').onclick = () => openBook(book);
     el.querySelector('.book-export').onclick = () => exportBook(book);
     el.querySelector('.book-delete').onclick = () => deleteBook(book);
@@ -608,6 +627,26 @@ function syncBookMeta() {
   $('bookMeta').textContent =
     `${t('audiobooks.chapters', { n: totals.chapters })} · ` +
     `${t('audiobooks.segments', { n: totals.segments })} · ${fmtDur(totals.duration)}`;
+  syncBookSynthButton();
+}
+
+// "Generate all" resumes: the label reports how much is left, and a fully
+// generated book disables the button. Edits invalidate audio, so the button
+// comes back when anything needs redoing.
+function syncBookSynthButton() {
+  const button = $('bookSynthesize');
+  if (!button || !bookDraft || bookSynthJobId) return;
+  const { total, remaining } = bookSynthCounts(bookDraft);
+  if (total > 0 && remaining === 0) {
+    button.textContent = t('audiobooks.synth.all_done');
+    button.disabled = true;
+  } else if (remaining > 0 && remaining < total) {
+    button.textContent = t('audiobooks.synth.resume', { n: remaining });
+    button.disabled = false;
+  } else {
+    button.textContent = t('audiobooks.synthesize');
+    button.disabled = false;
+  }
 }
 
 function renderBookChapters() {
@@ -980,10 +1019,13 @@ async function synthesizeBook(only = []) {
     await loadAudiobooks();
   } catch (e) {
     status.textContent = t('audiobooks.synth.failed') + e.message;
+    // Pick up the segments saved before the failure so the resume count and
+    // the per-segment statuses reflect what is really left.
+    await reloadCurrentBook().catch(() => {});
   } finally {
     bookSynthJobId = null;
-    $('bookSynthesize').disabled = false;
     $('bookSynthCancel').hidden = true;
+    syncBookSynthButton();
   }
 }
 
