@@ -118,6 +118,7 @@ pub fn synthesize(
             input_sr: 0,
             progress: None,
             audio: None,
+            segment_cache: None,
         };
         let segment = &mut project.segments[index];
         let Audio {

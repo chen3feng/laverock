@@ -640,6 +640,7 @@ pub fn synthesize_segment(
         input_sr: 0,
         progress: None,
         audio: None,
+        segment_cache: None,
     };
     let audio = manager.synthesize(engine_id, &request)?;
     let mut audio = Audio::mono(audio.samples, audio.sample_rate);

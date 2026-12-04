@@ -40,6 +40,7 @@ mod remote;
 mod routes;
 mod settings;
 mod subtitles;
+mod synth_cache;
 mod system;
 mod tools;
 mod zipstore;
@@ -139,6 +140,10 @@ async fn main() {
             .expect("open audiobooks dir"),
     );
     let jobs = Arc::new(jobs::JobStore::open(std::path::Path::new(&data_dir)).expect("open jobs"));
+    let synth_cache = Arc::new(
+        synth_cache::SegmentCacheStore::open(std::path::Path::new(&data_dir))
+            .expect("open synth cache"),
+    );
     let remote = Arc::new(RemoteState::open(&data_dir).expect("open remote state"));
     let scripts_dir = models::resolve_scripts_dir();
     let model_service = Arc::new(ModelService::new_multi(
@@ -173,6 +178,7 @@ async fn main() {
         models: model_service,
         transcriber: Arc::new(laverock_core::Transcriber::new_all(models_dirs.clone())),
         jobs,
+        synth_cache,
         lan: lan_tx,
         port,
     };

@@ -58,6 +58,7 @@ pub(crate) struct AppState {
     pub(crate) models: Arc<ModelService>,
     pub(crate) transcriber: Arc<laverock_core::Transcriber>,
     pub(crate) jobs: Arc<JobStore>,
+    pub(crate) synth_cache: Arc<crate::synth_cache::SegmentCacheStore>,
     pub(crate) lan: tokio::sync::mpsc::Sender<LanCmd>,
     pub(crate) port: u16,
 }

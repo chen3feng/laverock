@@ -1675,6 +1675,7 @@ mod tests {
             input_sr: 0,
             progress: None,
             audio: None,
+            segment_cache: None,
         }
     }
 
