@@ -42,27 +42,357 @@ function bookTotals(book) {
   return { chapters, segments, duration };
 }
 
+// ---------------------------------------------------------------- playback
+
+// Only one book plays at a time. Segments are fetched from their cached MP3
+// and stitched into one timeline using each segment's generated duration, so
+// the seek bar and chapter jumps are relative to the whole book.
+let bookPlayer = null;
+
+const BOOK_SPEEDS = [0.75, 1, 1.25, 1.5, 2];
+
+function bookTimeline(book) {
+  const segments = [];
+  const chapters = [];
+  let time = 0;
+  (book.chapters || []).forEach((chapter, index) => {
+    chapters.push({ index, title: chapter.title || '', start: time });
+    for (const segment of chapter.segments || []) {
+      if (!(segment.text || '').trim()) continue;
+      const duration = Number(segment.tts_duration) || 0;
+      segments.push({ id: segment.id, chapter: index, start: time, duration });
+      time += duration;
+    }
+  });
+  return { segments, chapters, total: time };
+}
+
+// Playback and export need every spoken segment generated; a book with any
+// pending text is still being edited.
+function bookReady(book) {
+  let hasText = false;
+  for (const chapter of book.chapters || []) {
+    for (const segment of chapter.segments || []) {
+      if (!(segment.text || '').trim()) continue;
+      hasText = true;
+      if (!segment.tts_path || !(Number(segment.tts_duration) > 0)) return false;
+    }
+  }
+  return hasText;
+}
+
+function fmtClock(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const mm = h ? String(m).padStart(2, '0') : String(m);
+  return `${h ? h + ':' : ''}${mm}:${String(s).padStart(2, '0')}`;
+}
+
+function bookCardEl(bookId) {
+  return document.querySelector(`#bookGrid .book-card[data-id="${CSS.escape(bookId)}"]`);
+}
+
+function bookCurrentTime(player) {
+  const segment = player.segments[player.index];
+  return segment ? segment.start + (player.audio.currentTime || 0) : 0;
+}
+
+function updateBookPlayerUI() {
+  const player = bookPlayer;
+  if (!player) return;
+  const card = bookCardEl(player.book.id);
+  if (!card) return;
+  const seek = card.querySelector('.book-seek');
+  const time = card.querySelector('.book-time');
+  const toggle = card.querySelector('.book-play-toggle');
+  const chapter = card.querySelector('.book-chapter-select');
+  const speed = card.querySelector('.book-speed');
+  const current = bookCurrentTime(player);
+  if (!player.seeking) seek.value = String(current);
+  time.textContent = `${fmtClock(current)} / ${fmtClock(player.total)}`;
+  toggle.textContent = player.playing ? '⏸' : '▶';
+  toggle.title = t(player.playing ? 'audiobooks.pause' : 'audiobooks.play');
+  const chapterIndex = player.segments[player.index]?.chapter;
+  if (chapterIndex !== undefined) chapter.value = String(chapterIndex);
+  speed.value = String(player.rate);
+}
+
+function resetBookPlayerCard(card, total) {
+  if (!card) return;
+  card.querySelector('.book-seek').value = '0';
+  card.querySelector('.book-time').textContent = `0:00 / ${fmtClock(total)}`;
+  const toggle = card.querySelector('.book-play-toggle');
+  toggle.textContent = '▶';
+  toggle.title = t('audiobooks.play');
+  card.querySelector('.book-chapter-select').value = '0';
+}
+
+// Fetch the segment and play it from a blob URL. The plain endpoint is
+// streamed without range support, which leaves the media element unable to
+// seek; a blob is fully seekable, so dragging the bar and chapter jumps work.
+async function setBookSegment(index, offset, play) {
+  const player = bookPlayer;
+  if (!player || !player.segments.length) return;
+  player.index = Math.max(0, Math.min(index, player.segments.length - 1));
+  const segment = player.segments[player.index];
+  const token = (player.loadToken || 0) + 1;
+  player.loadToken = token;
+  let blob;
+  try {
+    const res = await fetch(
+      `/api/audiobooks/${encodeURIComponent(player.book.id)}/segments/${encodeURIComponent(segment.id)}/audio`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    blob = await res.blob();
+  } catch (e) {
+    if (bookPlayer === player && player.loadToken === token) {
+      toast(t('ui.failed') + ' ' + e.message, true);
+      stopBookPlayback();
+    }
+    return;
+  }
+  // A newer seek or a stopped player makes this response stale.
+  if (bookPlayer !== player || player.loadToken !== token) return;
+  const audio = player.audio;
+  if (player.objectUrl) URL.revokeObjectURL(player.objectUrl);
+  player.objectUrl = URL.createObjectURL(blob);
+  audio.src = player.objectUrl;
+  audio.playbackRate = player.rate;
+  if (offset > 0) {
+    audio.addEventListener('loadedmetadata', () => {
+      if (bookPlayer !== player) return;
+      try { audio.currentTime = offset; } catch (_) { /* ignore */ }
+      updateBookPlayerUI();
+    }, { once: true });
+  }
+  if (play) audio.play().catch(() => {});
+  updateBookPlayerUI();
+}
+
+function playBook(book, autoplay = true) {
+  if (!bookReady(book)) {
+    toast(t('audiobooks.play.need_generate'), true);
+    return;
+  }
+  stopBookPlayback();
+  pauseOtherAudio(null);
+  const timeline = bookTimeline(book);
+  if (!timeline.segments.length) return;
+  const audio = new Audio();
+  audio.preload = 'auto';
+  bookPlayer = {
+    book,
+    segments: timeline.segments,
+    chapters: timeline.chapters,
+    total: timeline.total,
+    index: 0,
+    audio,
+    playing: false,
+    rate: 1,
+    seeking: false,
+    objectUrl: '',
+    loadToken: 0,
+  };
+  audio.onplay = () => {
+    if (bookPlayer && bookPlayer.audio === audio) {
+      bookPlayer.playing = true;
+      updateBookPlayerUI();
+    }
+  };
+  audio.onpause = () => {
+    if (bookPlayer && bookPlayer.audio === audio) {
+      bookPlayer.playing = false;
+      updateBookPlayerUI();
+    }
+  };
+  audio.ontimeupdate = () => {
+    if (bookPlayer && bookPlayer.audio === audio) updateBookPlayerUI();
+  };
+  audio.onended = () => {
+    const player = bookPlayer;
+    if (!player || player.audio !== audio) return;
+    if (player.index + 1 < player.segments.length) {
+      setBookSegment(player.index + 1, 0, true);
+    } else {
+      player.playing = false;
+      updateBookPlayerUI();
+    }
+  };
+  audio.onerror = () => {
+    if (!bookPlayer || bookPlayer.audio !== audio) return;
+    toast(t('ui.failed'), true);
+    stopBookPlayback();
+  };
+  setBookSegment(0, 0, autoplay);
+}
+
+function stopBookPlayback() {
+  const player = bookPlayer;
+  if (!player) return;
+  bookPlayer = null;
+  player.audio.onplay = null;
+  player.audio.onpause = null;
+  player.audio.ontimeupdate = null;
+  player.audio.onended = null;
+  player.audio.onerror = null;
+  player.audio.pause();
+  player.audio.removeAttribute('src');
+  player.audio.load();
+  if (player.objectUrl) URL.revokeObjectURL(player.objectUrl);
+  resetBookPlayerCard(bookCardEl(player.book.id), player.total);
+}
+
+function toggleBookPlayback(book) {
+  if (bookPlayer && bookPlayer.book.id === book.id) {
+    if (bookPlayer.playing) bookPlayer.audio.pause();
+    else bookPlayer.audio.play().catch(() => {});
+    return;
+  }
+  playBook(book);
+}
+
+// Controls on a card that is not the active book start a paused player for
+// it, so seeking or picking a chapter works before pressing play.
+function ensureBookPlayer(book, autoplay = false) {
+  if (!(bookPlayer && bookPlayer.book.id === book.id)) playBook(book, autoplay);
+  return bookPlayer;
+}
+
+function seekBook(time, play = null) {
+  const player = bookPlayer;
+  if (!player) return;
+  const clamped = Math.max(0, Math.min(time, player.total));
+  let index = player.segments.findIndex((segment) => clamped < segment.start + segment.duration);
+  if (index < 0) index = player.segments.length - 1;
+  const offset = Math.max(0, clamped - player.segments[index].start);
+  setBookSegment(index, offset, play === null ? player.playing : play);
+}
+
+function seekBookBy(delta) {
+  if (bookPlayer) seekBook(bookCurrentTime(bookPlayer) + delta);
+}
+
+// Picking a chapter starts playback; the skip buttons keep the current
+// playing/paused state.
+function jumpBookChapter(index, play = null) {
+  const player = bookPlayer;
+  const chapter = player && player.chapters[index];
+  if (chapter) seekBook(chapter.start, play);
+}
+
+function nextBookChapter() {
+  const player = bookPlayer;
+  if (!player) return;
+  const current = player.segments[player.index]?.chapter ?? 0;
+  if (current + 1 < player.chapters.length) seekBook(player.chapters[current + 1].start);
+  else seekBook(player.total);
+}
+
+function prevBookChapter() {
+  const player = bookPlayer;
+  if (!player) return;
+  const current = player.segments[player.index]?.chapter ?? 0;
+  const start = player.chapters[current]?.start ?? 0;
+  // Standard player behavior: restart the chapter unless already at its start.
+  if (current === 0 || bookCurrentTime(player) - start > 3) seekBook(start);
+  else seekBook(player.chapters[current - 1].start);
+}
+
+function bookPlayerHTML(book, totals) {
+  const chapters = (book.chapters || []).map((chapter, index) => {
+    const label = (chapter.title || '').trim() || t('audiobooks.chapter.n', { n: index + 1 });
+    return `<option value="${index}">${esc(label)}</option>`;
+  }).join('');
+  const speeds = BOOK_SPEEDS.map((speed) =>
+    `<option value="${speed}"${speed === 1 ? ' selected' : ''}>${speed}×</option>`).join('');
+  return `
+    <div class="book-player">
+      <button class="ghost small book-chapter-prev" type="button" title="${esc(t('audiobooks.chapter.prev'))}">⏮</button>
+      <button class="ghost small book-back" type="button" title="${esc(t('audiobooks.seek.back'))}">−15s</button>
+      <button class="book-play-toggle" type="button" title="${esc(t('audiobooks.play'))}">▶</button>
+      <button class="ghost small book-forward" type="button" title="${esc(t('audiobooks.seek.forward'))}">+15s</button>
+      <button class="ghost small book-chapter-next" type="button" title="${esc(t('audiobooks.chapter.next'))}">⏭</button>
+      <input class="book-seek" type="range" min="0" max="${totals.duration}" step="0.1" value="0" />
+      <span class="book-time">0:00 / ${fmtClock(totals.duration)}</span>
+      <select class="book-chapter-select" title="${esc(t('audiobooks.chapter.label'))}">${chapters}</select>
+      <select class="book-speed" title="${esc(t('audiobooks.speed'))}">${speeds}</select>
+    </div>`;
+}
+
 function renderBookGrid() {
   const grid = $('bookGrid');
   if (!grid) return;
+  if (bookPlayer && !bookList.some((book) => book.id === bookPlayer.book.id)) {
+    stopBookPlayback();
+  }
   grid.innerHTML = '';
   $('booksEmpty').hidden = bookList.length > 0;
   for (const book of bookList) {
     const totals = bookTotals(book);
+    const ready = bookReady(book);
     const el = document.createElement('div');
-    el.className = 'voice-card';
+    el.className = 'book-card';
     el.dataset.id = book.id;
     el.innerHTML = `
-      <div class="voice-top"><b>${esc(book.name)}</b></div>
-      <div class="voice-meta">${esc(t('audiobooks.chapters', { n: totals.chapters }))} · ${esc(t('audiobooks.segments', { n: totals.segments }))} · ${fmtDur(totals.duration)} · ${fmtDate(book.updated_at)}</div>
-      <div class="voice-actions">
-        <button class="ghost small open" type="button">${esc(t('audiobooks.open'))}</button>
-        <button class="ghost small danger del" type="button">${esc(t('ui.delete'))}</button>
-      </div>`;
-    el.querySelector('.open').onclick = () => openBook(book);
-    el.querySelector('.del').onclick = () => deleteBook(book);
+      <div class="book-card-head">
+        <div class="book-card-info">
+          <b>${esc(book.name)}</b>
+          <div class="voice-meta">${esc(t('audiobooks.chapters', { n: totals.chapters }))} · ${esc(t('audiobooks.segments', { n: totals.segments }))} · ${fmtDur(totals.duration)} · ${fmtDate(book.updated_at)}</div>
+        </div>
+        <div class="book-card-actions">
+          <button class="ghost small book-edit" type="button">${esc(t('audiobooks.edit'))}</button>
+          <button class="ghost small book-export" type="button"${ready ? '' : ` disabled title="${esc(t('audiobooks.play.need_generate'))}"`}>${esc(t('audiobooks.export'))}</button>
+          <button class="ghost small danger book-delete" type="button">${esc(t('ui.delete'))}</button>
+        </div>
+      </div>
+      ${ready ? bookPlayerHTML(book, totals) : `<div class="hint">${esc(t('audiobooks.play.need_generate'))}</div>`}`;
+    el.querySelector('.book-edit').onclick = () => openBook(book);
+    el.querySelector('.book-export').onclick = () => exportBook(book);
+    el.querySelector('.book-delete').onclick = () => deleteBook(book);
+    if (ready) {
+      const seek = el.querySelector('.book-seek');
+      const toggle = el.querySelector('.book-play-toggle');
+      toggle.onclick = () => toggleBookPlayback(book);
+      el.querySelector('.book-back').onclick = () => {
+        if (ensureBookPlayer(book)) seekBookBy(-15);
+      };
+      el.querySelector('.book-forward').onclick = () => {
+        if (ensureBookPlayer(book)) seekBookBy(15);
+      };
+      el.querySelector('.book-chapter-prev').onclick = () => {
+        if (ensureBookPlayer(book)) prevBookChapter();
+      };
+      el.querySelector('.book-chapter-next').onclick = () => {
+        if (ensureBookPlayer(book)) nextBookChapter();
+      };
+      seek.oninput = () => {
+        const player = bookPlayer;
+        if (!player || player.book.id !== book.id) return;
+        player.seeking = true;
+        el.querySelector('.book-time').textContent =
+          `${fmtClock(Number(seek.value))} / ${fmtClock(player.total)}`;
+      };
+      seek.onchange = () => {
+        const player = ensureBookPlayer(book);
+        if (!player) return;
+        player.seeking = false;
+        seekBook(Number(seek.value));
+      };
+      el.querySelector('.book-chapter-select').onchange = (e) => {
+        const player = ensureBookPlayer(book, true);
+        if (player) jumpBookChapter(Number(e.currentTarget.value), true);
+      };
+      el.querySelector('.book-speed').onchange = (e) => {
+        const player = ensureBookPlayer(book);
+        if (!player) return;
+        player.rate = Number(e.currentTarget.value) || 1;
+        player.audio.playbackRate = player.rate;
+      };
+    }
     grid.appendChild(el);
   }
+  updateBookPlayerUI();
 }
 
 // The preset-voice choice parameter an engine declares. Qwen and Ming call
@@ -211,9 +541,11 @@ function renderBookEngineParams(engineId, values) {
 }
 
 function openBook(book) {
+  stopBookPlayback();
   currentBook = book;
   bookDraft = cloneBook(book);
   if (!bookDraft.chapters.length) bookDraft.chapters.push(newBookChapter());
+  $('bookLibrary').hidden = true;
   $('bookEditor').hidden = false;
   $('bookTitle').value = book.name;
   fillBookPickers(book, $('bookEngine'), $('bookVoice'), $('bookPreset'));
@@ -224,13 +556,16 @@ function openBook(book) {
   $('bookSynthProgress').hidden = true;
   renderBookChapters();
   renderBookExport();
-  $('bookEditor').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+// Closing returns to the library; the two views are never shown together.
 function closeBookEditor() {
+  stopBookPlayback();
   currentBook = null;
   bookDraft = null;
   $('bookEditor').hidden = true;
+  $('bookLibrary').hidden = false;
   $('bookChapters').innerHTML = '';
   $('bookEngineParams').innerHTML = '';
   $('bookExportResult').hidden = true;
@@ -550,6 +885,7 @@ async function previewSegment(chapterIndex, index, button) {
   const label = button.textContent;
   button.disabled = true;
   button.textContent = '…';
+  stopBookPlayback();
   try {
     const res = await apiFetch(
       `/api/audiobooks/${encodeURIComponent(currentBook.id)}/preview`,
@@ -643,10 +979,30 @@ async function cancelBookSynth() {
   }
 }
 
-async function exportBook() {
-  if (!currentBook) return;
+function exportFileName(format) {
+  if (format === 'wav') return 'book.wav';
+  if (format === 'mp3-split') return 'book-chapters.zip';
+  if (format === 'm4b') return 'book.m4b';
+  return 'book.mp3';
+}
+
+function downloadBookExport(book, name) {
+  const stem = (book.name || 'audiobook').replace(/[\\/:*?"<>|]+/g, '_');
+  const link = document.createElement('a');
+  link.href = `/api/audiobooks/${encodeURIComponent(book.id)}/files/${encodeURIComponent(name)}?v=${book.updated_at}`;
+  link.download = exportDownloadName(stem, { name, kind: name.split('.').pop() });
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+// Exports either the open draft (saving it first) or a book straight from the
+// library card. The finished file is downloaded and also listed in the editor.
+async function exportBook(book = currentBook) {
+  if (!book) return;
+  const editing = !!(currentBook && bookDraft && currentBook.id === book.id);
   try {
-    await saveBook(true);
+    if (editing) await saveBook(true);
   } catch (e) {
     toast(t('audiobooks.save_failed') + e.message, true);
     return;
@@ -690,34 +1046,61 @@ async function exportBook() {
   const progress = $('bookSynthProgress');
   const status = $('bookSynthStatus');
   const button = $('bookExport');
+  // A library card has no status line, so its Export button shows progress.
+  const cardButton = editing
+    ? null
+    : (bookCardEl(book.id)?.querySelector('.book-export') || null);
+  const showCardProgress = (value) => {
+    if (!cardButton) return;
+    cardButton.textContent = `${t('audiobooks.export.running')} ${Math.round(value * 100)}%`;
+  };
   progress.hidden = false;
   progress.value = 0;
   status.textContent = t('audiobooks.export.starting');
   button.disabled = true;
+  if (cardButton) {
+    cardButton.disabled = true;
+    showCardProgress(0);
+  }
   try {
     const result = await runJob(
-      `/api/audiobooks/${encodeURIComponent(currentBook.id)}/export`,
+      `/api/audiobooks/${encodeURIComponent(book.id)}/export`,
       fd,
       {
         stage: (e) => { status.textContent = e.message; },
-        progress: (e) => { progress.value = e.value; },
+        progress: (e) => {
+          progress.value = e.value;
+          showCardProgress(e.value);
+        },
       },
     );
     status.textContent = result.cancelled
       ? t('audiobooks.synth.cancelled')
       : t('audiobooks.export.done');
-    await reloadCurrentBook();
+    if (editing) await reloadCurrentBook();
     await loadAudiobooks();
-    toast(t('audiobooks.export.done'));
+    if (!result.cancelled) {
+      const fresh = editing
+        ? currentBook
+        : await api(`/api/audiobooks/${encodeURIComponent(book.id)}`);
+      if (fresh) downloadBookExport(fresh, exportFileName(format));
+      toast(t('audiobooks.export.done'));
+    }
   } catch (e) {
     status.textContent = t('audiobooks.export.failed') + e.message;
+    toast(t('audiobooks.export.failed') + e.message, true);
   } finally {
     button.disabled = false;
+    if (cardButton) {
+      cardButton.disabled = false;
+      cardButton.textContent = t('audiobooks.export');
+    }
   }
 }
 
 function playBookSegment(segmentId) {
   if (!currentBook || !segmentId) return;
+  stopBookPlayback();
   const player = $('bookSegAudio');
   if (player.dataset.segment === segmentId && !player.paused) {
     player.pause();
@@ -732,6 +1115,7 @@ function playBookSegment(segmentId) {
 async function deleteBook(book) {
   if (!(await confirmAction(t('audiobooks.delete_confirm').replace('{name}', book.name)))) return;
   try {
+    if (bookPlayer && bookPlayer.book.id === book.id) stopBookPlayback();
     await api(`/api/audiobooks/${encodeURIComponent(book.id)}`, { method: 'DELETE' });
     toast(t('audiobooks.deleted'));
     if (currentBook && currentBook.id === book.id) closeBookEditor();
@@ -741,30 +1125,27 @@ async function deleteBook(book) {
   }
 }
 
+// New audiobooks are created empty and opened straight in the editor; the
+// library is the only entry point.
 async function createBook() {
-  const name = $('bookName').value.trim() || t('audiobooks.default_name');
-  const button = $('bookCreate');
+  const button = $('newBookBtn');
   button.disabled = true;
-  $('bookCreateHint').textContent = t('audiobooks.creating');
   try {
     const book = await api('/api/audiobooks', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        name,
-        engine_id: $('bookNewEngine').value,
-        voice_id: $('bookNewVoice').value,
+        name: t('audiobooks.default_name'),
+        engine_id: '',
+        voice_id: '',
       }),
     });
-    $('newBookCard').hidden = true;
-    $('bookName').value = '';
     await loadAudiobooks();
     openBook(book);
   } catch (e) {
     toast(t('ui.failed') + e.message, true);
   } finally {
     button.disabled = false;
-    $('bookCreateHint').textContent = '';
   }
 }
 
@@ -834,33 +1215,20 @@ function chaptersFromParsed(parsed) {
   }));
 }
 
-async function pickBookFile(withMode) {
-  const fields = [
-    { type: 'file', name: 'file', accept: '.txt,text/plain', label: t('audiobooks.import.file') },
-    {
-      type: 'checkbox',
-      name: 'skip_front_matter',
-      label: t('audiobooks.import.skip_front'),
-      value: true,
-    },
-  ];
-  if (withMode) {
-    fields.push({
-      type: 'select',
-      name: 'mode',
-      label: t('audiobooks.import.mode'),
-      value: 'replace',
-      options: [
-        { value: 'replace', label: t('audiobooks.import.mode.replace') },
-        { value: 'append', label: t('audiobooks.import.mode.append') },
-      ],
-    });
-  }
+async function pickBookFile() {
   const res = await showDialog({
     title: t('audiobooks.import.title'),
     message: t('audiobooks.import.hint'),
     okText: t('audiobooks.import.run'),
-    fields,
+    fields: [
+      { type: 'file', name: 'file', accept: '.txt,text/plain', label: t('audiobooks.import.file') },
+      {
+        type: 'checkbox',
+        name: 'skip_front_matter',
+        label: t('audiobooks.import.skip_front'),
+        value: true,
+      },
+    ],
   });
   if (!res || !res.ok) return null;
   if (!res.values.file) {
@@ -870,13 +1238,8 @@ async function pickBookFile(withMode) {
   return res.values;
 }
 
-function isUntitledBook(name) {
-  const value = (name || '').trim();
-  return !value || value === t('audiobooks.default_name');
-}
-
 async function importNewBook() {
-  const picked = await pickBookFile(false);
+  const picked = await pickBookFile();
   if (!picked) return;
   const button = $('importBookBtn');
   button.disabled = true;
@@ -906,43 +1269,7 @@ async function importNewBook() {
   }
 }
 
-async function importIntoBook() {
-  if (!currentBook || !bookDraft) return;
-  const picked = await pickBookFile(true);
-  if (!picked) return;
-  const button = $('bookImport');
-  button.disabled = true;
-  try {
-    const parsed = await parseBookText(picked.file, picked.skip_front_matter);
-    collectBookEditor();
-    const chapters = chaptersFromParsed(parsed);
-    if (picked.mode === 'append') bookDraft.chapters.push(...chapters);
-    else bookDraft.chapters = chapters;
-    if (isUntitledBook(bookDraft.name)) {
-      bookDraft.name = parsed.title;
-      $('bookTitle').value = parsed.title;
-    }
-    renderBookChapters();
-    await saveBook(true);
-    toast(t('audiobooks.import.done', {
-      chapters: parsed.chapters.length,
-      segments: parsed.segments,
-    }));
-  } catch (e) {
-    toast(t('audiobooks.import.failed') + e.message, true);
-  } finally {
-    button.disabled = false;
-  }
-}
-
-$('newBookBtn').onclick = () => {
-  $('newBookCard').hidden = false;
-  fillBookPickers({ engine_id: '', voice_id: '' }, $('bookNewEngine'), $('bookNewVoice'));
-  $('bookCreateHint').textContent = '';
-};
-$('bookNewEngine').onchange = () => {
-  fillBookVoiceSelect($('bookNewVoice'), $('bookNewEngine').value, '', 'audiobooks.voice.default');
-};
+$('newBookBtn').onclick = createBook;
 $('bookEngine').onchange = () => {
   if (!bookDraft) return;
   // Keep the text typed so far; the select already holds the new engine.
@@ -964,23 +1291,17 @@ $('bookEngine').onchange = () => {
   renderBookEngineParams(bookDraft.engine_id, null);
   renderBookChapters();
 };
-$('bookCreateCancel').onclick = () => {
-  $('newBookCard').hidden = true;
-  $('bookName').value = '';
-};
-$('bookCreate').onclick = createBook;
 $('bookSave').onclick = () => {
   saveBook().catch((e) => toast(t('audiobooks.save_failed') + e.message, true));
 };
 $('importBookBtn').onclick = importNewBook;
-$('bookImport').onclick = importIntoBook;
 $('bookSynthesize').onclick = () => synthesizeBook();
 $('bookSynthCancel').onclick = cancelBookSynth;
-$('bookExport').onclick = exportBook;
-$('bookDelete').onclick = () => {
-  if (currentBook) deleteBook(currentBook);
+$('bookExport').onclick = () => exportBook();
+$('bookClose').onclick = () => {
+  closeBookEditor();
+  loadAudiobooks();
 };
-$('bookClose').onclick = closeBookEditor;
 $('bookAddChapter').onclick = () => mutateBook(() => {
   bookDraft.chapters.push(newBookChapter());
 });
