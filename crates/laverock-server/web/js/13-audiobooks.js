@@ -112,6 +112,7 @@ function updateBookPlayerUI() {
   const toggle = card.querySelector('.book-play-toggle');
   const chapter = card.querySelector('.book-chapter-select');
   const speed = card.querySelector('.book-speed');
+  if (!seek || !time || !toggle || !chapter || !speed) return;
   const current = bookCurrentTime(player);
   if (!player.seeking) seek.value = String(current);
   time.textContent = `${fmtClock(current)} / ${fmtClock(player.total)}`;
@@ -124,12 +125,16 @@ function updateBookPlayerUI() {
 
 function resetBookPlayerCard(card, total) {
   if (!card) return;
-  card.querySelector('.book-seek').value = '0';
-  card.querySelector('.book-time').textContent = `0:00 / ${fmtClock(total)}`;
+  const seek = card.querySelector('.book-seek');
+  const time = card.querySelector('.book-time');
   const toggle = card.querySelector('.book-play-toggle');
+  const chapter = card.querySelector('.book-chapter-select');
+  if (!seek || !time || !toggle || !chapter) return;
+  seek.value = '0';
+  time.textContent = `0:00 / ${fmtClock(total)}`;
   toggle.textContent = '▶';
   toggle.title = t('audiobooks.play');
-  card.querySelector('.book-chapter-select').value = '0';
+  chapter.value = '0';
 }
 
 // Fetch the segment and play it from a blob URL. The plain endpoint is
@@ -337,8 +342,9 @@ function bookPlayerHTML(book, totals) {
 function renderBookGrid() {
   const grid = $('bookGrid');
   if (!grid) return;
-  if (bookPlayer && !bookList.some((book) => book.id === bookPlayer.book.id)) {
-    stopBookPlayback();
+  if (bookPlayer) {
+    const playing = bookList.find((book) => book.id === bookPlayer.book.id);
+    if (!playing || !bookReady(playing)) stopBookPlayback();
   }
   grid.innerHTML = '';
   $('booksEmpty').hidden = bookList.length > 0;
