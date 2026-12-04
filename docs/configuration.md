@@ -40,6 +40,7 @@ The data directory holds:
 ```text
 profiles/     saved voices (a WAV plus metadata per voice)
 history/      generated audio, newest first (capped at 100 entries / 1 GiB)
+synth-cache/  pieces of interrupted long-text runs (pruned after 7 days)
 tls/          self-signed certificate for the LAN listener
 settings.json download proxy, mirrors, UI language, workspace root
 remote.json   paired phones (SHA-256 hashes, mode 0600)

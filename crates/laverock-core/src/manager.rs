@@ -121,6 +121,10 @@ pub struct SynthRequest {
     /// Optional lossless audio sink for streaming synthesis. Engines that
     /// cannot stream leave it unused and return the whole clip as usual.
     pub audio: Option<AudioSink>,
+    /// Optional store for finished long-text pieces. When present, the
+    /// manager reuses pieces a cancelled or crashed run already produced
+    /// and persists each new piece before streaming it.
+    pub segment_cache: Option<Arc<dyn crate::segment::SegmentCache>>,
 }
 
 impl std::fmt::Debug for SynthRequest {
@@ -137,6 +141,7 @@ impl std::fmt::Debug for SynthRequest {
             .field("input_sr", &self.input_sr)
             .field("progress", &self.progress.is_some())
             .field("audio", &self.audio.is_some())
+            .field("segment_cache", &self.segment_cache.is_some())
             .finish()
     }
 }
@@ -670,6 +675,7 @@ mod unload_tests {
             input_sr: 0,
             progress: None,
             audio: None,
+            segment_cache: None,
         }
     }
 

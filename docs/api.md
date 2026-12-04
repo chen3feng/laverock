@@ -253,6 +253,13 @@ recorded once in history. Audio streaming applies only to a single take
 (`samples=1`) and to speech; music and multi-take requests ignore the
 field. Omitting it leaves the response byte-for-byte unchanged.
 
+Each finished piece is also written under `data/synth-cache/` before it is
+streamed. If the client disconnects, the job is cancelled, or the process
+crashes, sending the same request again (same engine, text, voice and
+parameters) reuses the finished pieces and continues from the next one; the
+`stage` event reports how many were resumed. A run that completes deletes
+its pieces, so re-running a successful request synthesizes afresh.
+
 ## Background jobs
 
 A long generation can outlive the request that started it. Send

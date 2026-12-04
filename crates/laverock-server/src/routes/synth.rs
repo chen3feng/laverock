@@ -10,12 +10,13 @@ use axum::{
 };
 use base64::Engine as _;
 use laverock_core::{
-    decode_wav, encode_wav_channels, trim_silence, Audio, AudioSink, ConvertRequest, CoreError,
-    EffectChain, EngineManager, SynthRequest, TaskKind,
+    decode_wav, encode_wav_channels, segment::SegmentCache, trim_silence, Audio, AudioSink,
+    ConvertRequest, CoreError, EffectChain, EngineManager, SynthRequest, TaskKind,
 };
 use std::sync::Arc;
 
 use super::{error_frame, sse_frame, ApiError, AppState};
+use crate::synth_cache::request_key;
 
 /// Upper bound on how many variant takes one streaming request may ask
 /// for. Kept small because each take is a full inference run.
@@ -262,6 +263,28 @@ async fn synthesize(
         .unwrap_or_else(|| "speech".to_string());
     let task = TaskKind::from_output_kind(&engine_kind);
 
+    // Long-text runs that split (engines declaring a policy, or the
+    // server-side streaming split) persist each finished piece, so a
+    // cancelled or crashed run can resume from the last one. Multiple takes
+    // each need their own audio, so only a single-take run is cached.
+    let segment_cache: Option<Arc<dyn SegmentCache>> = if task == TaskKind::Tts && samples == 1 {
+        let key = request_key(
+            &engine_id,
+            &text,
+            prompt_text.as_deref(),
+            &prompt_samples,
+            prompt_sr,
+            speed,
+            num_steps,
+            &params,
+            &input_samples,
+            input_sr,
+        );
+        Some(state.synth_cache.begin(&key))
+    } else {
+        None
+    };
+
     // Opt-in background job: the client gets an id immediately and follows
     // the replayable event stream, so a refresh or reconnect no longer
     // loses a long generation. Without the header the response shape is
@@ -286,6 +309,7 @@ async fn synthesize(
             chain,
             chain_name,
             samples,
+            segment_cache,
         );
     }
 
@@ -320,6 +344,7 @@ async fn synthesize(
             input_sr,
             progress: None,
             audio: None,
+            segment_cache: segment_cache.clone(),
         };
         let history_engine = engine_id.clone();
         let original =
@@ -329,6 +354,11 @@ async fn synthesize(
                     status: StatusCode::INTERNAL_SERVER_ERROR,
                     message: format!("engine task panicked: {e}"),
                 })??;
+        // A successful run (even one that never split) leaves nothing to
+        // resume; drop pieces a previous interrupted attempt left behind.
+        if let Some(cache) = &segment_cache {
+            cache.complete();
+        }
         let (wav, _, _) = encode_effect_take(
             history.as_ref(),
             &chain,
@@ -395,6 +425,7 @@ async fn synthesize(
                 input_sr,
                 progress: Some(sink.clone()),
                 audio: None,
+                segment_cache: segment_cache.clone(),
             };
             match stream_take(&manager, &engine_id, &request, &tx) {
                 Ok(original) => match encode_effect_take(
@@ -451,6 +482,7 @@ async fn synthesize(
                 input_sr,
                 progress: Some(sink.clone()),
                 audio: None,
+                segment_cache: segment_cache.clone(),
             };
             match manager.synthesize(&engine_id, &request) {
                 Ok(original) => match encode_effect_take(
@@ -489,6 +521,11 @@ async fn synthesize(
             }
         }
         if !failed {
+            // A successful run (even one that never split) leaves nothing
+            // to resume; drop pieces a previous attempt left behind.
+            if let Some(cache) = &segment_cache {
+                cache.complete();
+            }
             let payload = serde_json::json!({
                 "count": produced,
                 "channels": last_channels.unwrap_or(1),
@@ -845,6 +882,7 @@ fn start_job(
     chain: EffectChain,
     chain_name: Option<String>,
     samples: u32,
+    segment_cache: Option<Arc<dyn SegmentCache>>,
 ) -> Result<Response, ApiError> {
     use laverock_core::ProgressEvent;
 
@@ -902,6 +940,7 @@ fn start_job(
                 input_sr,
                 progress: Some(sink),
                 audio: None,
+                segment_cache: segment_cache.clone(),
             };
 
             let audio = match manager.synthesize(&engine_id, &request) {
@@ -957,6 +996,11 @@ fn start_job(
         if cancelled || worker.is_cancelled() {
             worker.finish_cancelled(produced);
         } else {
+            // A successful run leaves nothing to resume; a cancelled one
+            // keeps its pieces for the next attempt.
+            if let Some(cache) = &segment_cache {
+                cache.complete();
+            }
             worker.finish(produced);
         }
     });
@@ -1012,23 +1056,43 @@ fn stream_take(
     let pieces = laverock_core::segment::split(&request.text, STREAM_CHUNK_CHARS);
     if pieces.len() < 2 {
         let audio = manager.synthesize(engine_id, request)?;
+        if let Some(cache) = request.segment_cache.as_deref() {
+            cache.complete();
+        }
         send_audio_frame(tx, 0, &audio);
         return Ok(audio);
     }
 
+    let cache = request.segment_cache.as_deref();
+    let total = pieces.len();
+    let mut resumed = 0usize;
     let mut merged: Option<Audio> = None;
     for (index, piece) in pieces.iter().enumerate() {
-        if let Some(progress) = &request.progress {
-            progress(laverock_core::ProgressEvent::Stage(format!(
-                "Synthesizing segment {}/{}",
-                index + 1,
-                pieces.len()
-            )));
-        }
-        let mut piece_request = request.clone();
-        piece_request.text = piece.clone();
-        piece_request.audio = None;
-        let audio = manager.synthesize(engine_id, &piece_request)?;
+        let cached = cache.and_then(|cache| cache.get(index));
+        let audio = match cached {
+            Some(audio) => {
+                resumed += 1;
+                audio
+            }
+            None => {
+                if let Some(progress) = &request.progress {
+                    progress(laverock_core::ProgressEvent::Stage(segment_stage(
+                        index, total, resumed,
+                    )));
+                }
+                let mut piece_request = request.clone();
+                piece_request.text = piece.clone();
+                piece_request.audio = None;
+                piece_request.segment_cache = None;
+                let audio = manager.synthesize(engine_id, &piece_request)?;
+                // Persist before streaming, so a dropped connection keeps
+                // the piece that just finished.
+                if let Some(cache) = cache {
+                    cache.put(index, &audio);
+                }
+                audio
+            }
+        };
         let audio = if index > 0 {
             laverock_core::segment::with_leading_pause(audio, STREAM_PAUSE_MS)
         } else {
@@ -1050,7 +1114,38 @@ fn stream_take(
             }
         }
     }
+    // Every piece was already on disk; there is no fresh synthesis stage to
+    // carry the count, so report the resume on its own.
+    if resumed == total {
+        report_resume(request, resumed, total);
+    }
+    if let Some(cache) = cache {
+        cache.complete();
+    }
     merged.ok_or_else(|| CoreError::Synth("streaming split produced no segments".into()))
+}
+
+/// Stage text for the piece at `index`, mentioning how much of the run was
+/// resumed so the UI can show that progress survived a cancellation.
+fn segment_stage(index: usize, total: usize, resumed: usize) -> String {
+    if resumed > 0 {
+        format!(
+            "Synthesizing segment {}/{} ({resumed}/{total} already done)",
+            index + 1,
+            total
+        )
+    } else {
+        format!("Synthesizing segment {}/{}", index + 1, total)
+    }
+}
+
+/// Tell the UI that a cancelled or crashed run is being continued.
+fn report_resume(request: &SynthRequest, resumed: usize, total: usize) {
+    if let Some(progress) = &request.progress {
+        progress(laverock_core::ProgressEvent::Stage(format!(
+            "Resuming: {resumed}/{total} segments already done"
+        )));
+    }
 }
 
 /// Encode one piece and push it as an `audio` event. Returns false when the

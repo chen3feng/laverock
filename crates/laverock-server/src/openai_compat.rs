@@ -318,6 +318,7 @@ pub async fn create_speech(
         input_sr: 0,
         progress: None,
         audio: None,
+        segment_cache: None,
     };
     match &target {
         VoiceTarget::Preset { name, value } => {

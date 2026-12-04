@@ -37,6 +37,7 @@
 ```text
 profiles/     已保存的声音（每个声音一个 WAV 加元数据）
 history/      生成的音频，最新在前（最多 100 条 / 1 GiB）
+synth-cache/  中断的长文本合成留下的分段（7 天后自动清理）
 tls/          局域网监听使用的自签证书
 settings.json 下载代理、镜像、界面语言、工作区根目录
 remote.json   已配对手机（SHA-256 哈希，权限 0600）

@@ -27,6 +27,24 @@ pub struct LongTextPolicy {
     pub launch_pause_ms: u32,
 }
 
+/// Persistence for the pieces of a long-text synthesis.
+///
+/// The caller keys the cache by everything that affects the audio (engine,
+/// text, voice, parameters), so piece indices stay stable across runs. The
+/// manager reads a piece before synthesizing it and stores each finished
+/// piece right away, which lets a cancelled or crashed run resume from the
+/// last piece it completed.
+pub trait SegmentCache: Send + Sync {
+    /// A previously finished piece, if the cache still holds one.
+    fn get(&self, index: usize) -> Option<Audio>;
+    /// Store one finished piece. Failures are deliberately non-fatal: the
+    /// audio is still usable for the current run.
+    fn put(&self, index: usize, audio: &Audio);
+    /// The whole text finished, so there is nothing left to resume. Called
+    /// only after every piece has been produced.
+    fn complete(&self);
+}
+
 /// Characters that end a sentence. `.` is handled separately so decimals and
 /// abbreviations survive.
 const ENDERS: &[char] = &['。', '！', '？', '；', '…', '!', '?', ';'];
@@ -118,38 +136,93 @@ pub fn synthesize_long(
         }
         let audio = engine.synthesize(req)?;
         emit(req, &audio)?;
+        // Nothing was split, so a successful call leaves nothing to
+        // resume; clear anything an older split policy left behind.
+        if let Some(cache) = &req.segment_cache {
+            cache.complete();
+        }
         return Ok(audio);
     }
 
     let total = segments.len();
     let mut merged: Option<Audio> = None;
+    let mut resumed = 0usize;
     for (index, segment) in segments.into_iter().enumerate() {
-        if index > 0 && policy.launch_pause_ms > 0 {
-            // Some runtimes corrupt their heap when started back to back.
-            std::thread::sleep(Duration::from_millis(u64::from(policy.launch_pause_ms)));
-        }
-        if let Some(progress) = &req.progress {
-            progress(ProgressEvent::Stage(format!(
-                "Synthesizing segment {}/{}",
-                index + 1,
-                total
-            )));
-        }
-        let mut piece_req = req.clone();
-        piece_req.text = segment;
-        let mut audio = engine.synthesize(&piece_req)?;
+        let cached = req
+            .segment_cache
+            .as_ref()
+            .and_then(|cache| cache.get(index));
+        let audio = match cached {
+            Some(audio) => {
+                resumed += 1;
+                audio
+            }
+            None => {
+                if index > 0 && policy.launch_pause_ms > 0 {
+                    // Some runtimes corrupt their heap when started back to back.
+                    std::thread::sleep(Duration::from_millis(u64::from(policy.launch_pause_ms)));
+                }
+                if let Some(progress) = &req.progress {
+                    progress(ProgressEvent::Stage(segment_stage(index, total, resumed)));
+                }
+                let mut piece_req = req.clone();
+                piece_req.text = segment;
+                let audio = engine.synthesize(&piece_req)?;
+                // Store before streaming it out: a sink that goes away must
+                // not cost the piece that was just generated.
+                if let Some(cache) = &req.segment_cache {
+                    cache.put(index, &audio);
+                }
+                audio
+            }
+        };
         // The pause belongs to the piece that follows, so the streamed
         // pieces concatenate to exactly the merged result.
-        if merged.is_some() && policy.pause_ms > 0 {
-            audio = with_leading_pause(audio, policy.pause_ms);
-        }
+        let audio = if index > 0 && policy.pause_ms > 0 {
+            with_leading_pause(audio, policy.pause_ms)
+        } else {
+            audio
+        };
         emit(req, &audio)?;
         match &mut merged {
             None => merged = Some(audio),
             Some(merged) => join(merged, audio)?,
         }
     }
+    // Every piece was already on disk; there is no fresh synthesis stage to
+    // carry the count, so report the resume on its own.
+    if resumed == total {
+        report_resume(req, resumed, total);
+    }
+    // Every piece is done, so a later identical request must synthesize
+    // afresh instead of replaying this result.
+    if let Some(cache) = &req.segment_cache {
+        cache.complete();
+    }
     merged.ok_or_else(|| CoreError::Synth("long-text split produced no segments".into()))
+}
+
+/// Stage text for the piece at `index`, mentioning how much of the run was
+/// resumed so the UI can show that progress survived a cancellation.
+fn segment_stage(index: usize, total: usize, resumed: usize) -> String {
+    if resumed > 0 {
+        format!(
+            "Synthesizing segment {}/{} ({resumed}/{total} already done)",
+            index + 1,
+            total
+        )
+    } else {
+        format!("Synthesizing segment {}/{}", index + 1, total)
+    }
+}
+
+/// Tell the UI that a cancelled or crashed run is being continued.
+fn report_resume(req: &SynthRequest, resumed: usize, total: usize) {
+    if let Some(progress) = &req.progress {
+        progress(ProgressEvent::Stage(format!(
+            "Resuming: {resumed}/{total} segments already done"
+        )));
+    }
 }
 
 /// Hand a finished piece to the streaming sink, if the caller asked for one.
@@ -310,9 +383,12 @@ fn choose_cut(text: &str, max_chars: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{split, synthesize_long, LongTextPolicy};
+    use super::{split, synthesize_long, LongTextPolicy, SegmentCache};
     use crate::{Audio, Result, SpeechEngine, SynthRequest};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    };
 
     #[test]
     fn packs_whole_sentences_up_to_the_limit() {
@@ -427,6 +503,7 @@ mod tests {
             input_sr: 0,
             progress: None,
             audio: None,
+            segment_cache: None,
         }
     }
 
@@ -541,5 +618,157 @@ mod tests {
             err.to_string().contains("audio stream closed"),
             "unexpected error: {err}"
         );
+    }
+
+    /// In-memory stand-in for the server's on-disk piece cache.
+    struct RecordingCache {
+        pieces: Mutex<Vec<Option<Audio>>>,
+        completed: AtomicBool,
+    }
+
+    impl RecordingCache {
+        fn new(pieces: Vec<Option<Audio>>) -> Self {
+            Self {
+                pieces: Mutex::new(pieces),
+                completed: AtomicBool::new(false),
+            }
+        }
+
+        fn empty() -> Self {
+            Self::new(Vec::new())
+        }
+
+        fn completed(&self) -> bool {
+            self.completed.load(Ordering::SeqCst)
+        }
+
+        fn stored(&self) -> Vec<usize> {
+            self.pieces
+                .lock()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .filter_map(|(index, piece)| piece.as_ref().map(|_| index))
+                .collect()
+        }
+    }
+
+    impl SegmentCache for RecordingCache {
+        fn get(&self, index: usize) -> Option<Audio> {
+            self.pieces.lock().unwrap().get(index).cloned().flatten()
+        }
+
+        fn put(&self, index: usize, audio: &Audio) {
+            let mut pieces = self.pieces.lock().unwrap();
+            if pieces.len() <= index {
+                pieces.resize(index + 1, None);
+            }
+            pieces[index] = Some(audio.clone());
+        }
+
+        fn complete(&self) {
+            self.completed.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn three_pieces() -> LongTextPolicy {
+        LongTextPolicy {
+            max_chars: 5,
+            pause_ms: 100,
+            launch_pause_ms: 0,
+        }
+    }
+
+    #[test]
+    fn finished_pieces_are_reused_instead_of_synthesized_again() {
+        let texts = Arc::new(Mutex::new(Vec::new()));
+        let engine = Recorder {
+            texts: texts.clone(),
+            sample_rate: 1000,
+        };
+        let cache = Arc::new(RecordingCache::new(vec![
+            Some(Audio::mono(vec![0.5], 1000)),
+            Some(Audio::mono(vec![0.6], 1000)),
+        ]));
+        let mut req = request("句子一。句子二。句子三。");
+        req.segment_cache = Some(cache.clone());
+
+        let audio = synthesize_long(&engine, &req, three_pieces()).unwrap();
+
+        // Only the missing third piece reached the engine.
+        assert_eq!(*texts.lock().unwrap(), vec!["句子三。"]);
+        // The cached pieces are joined with the same pauses as fresh ones:
+        // 0.5, pause, 0.6, pause, 1.0.
+        assert_eq!(audio.samples.len(), 203);
+        assert_eq!(audio.samples[0], 0.5);
+        assert_eq!(audio.samples[101], 0.6);
+        assert_eq!(audio.samples[202], 1.0);
+        // The new piece was stored and the run marked complete.
+        assert_eq!(cache.stored(), vec![0, 1, 2]);
+        assert!(cache.completed());
+    }
+
+    #[test]
+    fn a_completed_run_fills_and_clears_the_cache() {
+        let engine = Recorder {
+            texts: Arc::new(Mutex::new(Vec::new())),
+            sample_rate: 1000,
+        };
+        let cache = Arc::new(RecordingCache::empty());
+        let mut req = request("句子一。句子二。句子三。");
+        req.segment_cache = Some(cache.clone());
+
+        synthesize_long(&engine, &req, three_pieces()).unwrap();
+
+        assert_eq!(cache.stored(), vec![0, 1, 2]);
+        assert!(cache.completed());
+    }
+
+    #[test]
+    fn a_cancelled_run_keeps_what_finished() {
+        let engine = Recorder {
+            texts: Arc::new(Mutex::new(Vec::new())),
+            sample_rate: 1000,
+        };
+        let cache = Arc::new(RecordingCache::empty());
+        let mut req = request("句子一。句子二。句子三。");
+        req.audio = Some(Arc::new(|_| false));
+        req.segment_cache = Some(cache.clone());
+
+        synthesize_long(&engine, &req, three_pieces()).unwrap_err();
+
+        // The first piece was persisted before the sink rejected it, and
+        // the cache is not cleared, so the next attempt resumes.
+        assert_eq!(cache.stored(), vec![0]);
+        assert!(!cache.completed());
+    }
+
+    #[test]
+    fn a_run_that_fits_in_one_piece_clears_a_stale_cache() {
+        let engine = Recorder {
+            texts: Arc::new(Mutex::new(Vec::new())),
+            sample_rate: 1000,
+        };
+        // Pieces from an older split policy must not survive a successful
+        // run that no longer splits at all.
+        let cache = Arc::new(RecordingCache::new(vec![Some(Audio::mono(
+            vec![0.5],
+            1000,
+        ))]));
+        let mut req = request("一句话。");
+        req.segment_cache = Some(cache.clone());
+
+        synthesize_long(
+            &engine,
+            &req,
+            LongTextPolicy {
+                max_chars: 200,
+                pause_ms: 100,
+                launch_pause_ms: 0,
+            },
+        )
+        .unwrap();
+
+        assert!(cache.completed());
     }
 }

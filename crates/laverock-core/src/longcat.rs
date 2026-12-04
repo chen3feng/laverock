@@ -356,6 +356,7 @@ print("@@LV stage done", flush=True)
                 input_sr: 0,
                 progress: Some(progress),
                 audio: None,
+                segment_cache: None,
             })
             .expect("synthesis");
 
