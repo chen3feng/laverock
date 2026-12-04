@@ -12,8 +12,8 @@
 
 use crate::i18n::{self, Key};
 use crate::{
-    decode_wav, encode_wav, Audio, CoreError, Manifest, ProgressEvent, Result, SpeechEngine,
-    SynthRequest,
+    decode_wav, encode_wav, wav_is_complete, Audio, CoreError, Manifest, ProgressEvent, Result,
+    SpeechEngine, SynthRequest,
 };
 use std::{
     io::{BufRead, BufReader, Read},
@@ -249,15 +249,19 @@ impl SpeechEngine for Qwen3TtsEngine {
 
         if !status.success() {
             // PyTorch's static destructors can segfault while the runner is
-            // exiting, after it has already closed a complete WAV. A
-            // readable, non-empty output is a successful synthesis; a crash
-            // before the write leaves nothing usable and still reports the
-            // exit. This keeps one bad teardown from aborting a whole book.
+            // exiting, after it has already closed a complete WAV. Only a
+            // structurally complete output is salvaged: `wav_is_complete`
+            // verifies the RIFF and data-chunk sizes against the actual
+            // byte length, so a crash during the write cannot pass as a
+            // short-but-valid file. A crash before the write leaves
+            // nothing usable and still reports the exit.
             if let Ok(bytes) = std::fs::read(&out_wav) {
-                if let Ok((samples, sample_rate)) = decode_wav(&bytes) {
-                    if !samples.is_empty() {
-                        let _ = std::fs::remove_dir_all(&tmp);
-                        return Ok(Audio::mono(samples, sample_rate));
+                if wav_is_complete(&bytes) {
+                    if let Ok((samples, sample_rate)) = decode_wav(&bytes) {
+                        if !samples.is_empty() {
+                            let _ = std::fs::remove_dir_all(&tmp);
+                            return Ok(Audio::mono(samples, sample_rate));
+                        }
                     }
                 }
             }
