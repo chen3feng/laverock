@@ -90,6 +90,49 @@ pub fn decode_wav_channels(bytes: &[u8]) -> Result<(Vec<f32>, u16, u32)> {
     Ok((stereo, 2, spec.sample_rate))
 }
 
+/// Whether `bytes` is a structurally complete WAV: the RIFF size and the
+/// `data` chunk size both agree with the file's actual length.
+///
+/// Python's `wave` module writes zeroed sizes and patches the header only
+/// after `writeframes` returns, so a process killed mid-write leaves a file
+/// whose declared sizes are wrong (and hound then reads no samples or
+/// errors). This check is stricter than decoding: it rejects any file that
+/// was truncated or extended after its header was written, which matters
+/// when salvaging output from a runner that crashed during teardown.
+pub fn wav_is_complete(bytes: &[u8]) -> bool {
+    // RIFF header: "RIFF" <u32 size> "WAVE".
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return false;
+    }
+    let riff_size = u32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes")) as usize;
+    // The RIFF size counts everything after the size field itself.
+    if riff_size.checked_add(8) != Some(bytes.len()) {
+        return false;
+    }
+
+    let mut pos = 12;
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size =
+            u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().expect("4 bytes")) as usize;
+        let body = pos + 8;
+        let Some(end) = body.checked_add(size) else {
+            return false;
+        };
+        if end > bytes.len() {
+            return false;
+        }
+        if id == b"data" {
+            // The data chunk must be the last thing in the file (Python's
+            // writer leaves it so); an optional pad byte is allowed.
+            return end == bytes.len() || (size & 1 == 1 && end + 1 == bytes.len());
+        }
+        // Chunks are word-aligned: an odd size is followed by one pad byte.
+        pos = end + (size & 1);
+    }
+    false
+}
+
 /// Resample mono f32 audio to `to` Hz with linear interpolation.
 ///
 /// MOSS-TTS's native runtime only accepts 24 kHz references, while browser
@@ -473,6 +516,35 @@ mod tests {
                 "amplitude changed: {a} -> {b} (16-bit input must not be scaled by 2^31)"
             );
         }
+    }
+
+    #[test]
+    fn complete_wav_is_recognized() {
+        let bytes = encode_wav(&[0.0, 0.5, -0.5], 24_000).expect("encode");
+        assert!(wav_is_complete(&bytes));
+    }
+
+    #[test]
+    fn truncated_wav_is_rejected() {
+        let bytes = encode_wav(&[0.0, 0.5, -0.5, 0.25], 24_000).expect("encode");
+        assert!(!wav_is_complete(&bytes[..bytes.len() - 1]));
+        assert!(!wav_is_complete(&bytes[..12]));
+    }
+
+    #[test]
+    fn zeroed_header_from_an_interrupted_write_is_rejected() {
+        // Python's wave leaves the RIFF and data sizes at zero until
+        // writeframes returns; a crash mid-write leaves exactly this.
+        let mut bytes = encode_wav(&[0.0, 0.5, -0.5], 24_000).expect("encode");
+        bytes[4..8].copy_from_slice(&0u32.to_le_bytes());
+        assert!(!wav_is_complete(&bytes));
+    }
+
+    #[test]
+    fn trailing_bytes_after_data_are_rejected() {
+        let mut bytes = encode_wav(&[0.0, 0.5, -0.5], 24_000).expect("encode");
+        bytes.extend_from_slice(&[0, 0]);
+        assert!(!wav_is_complete(&bytes));
     }
 
     #[test]
