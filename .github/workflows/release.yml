@@ -185,12 +185,19 @@ jobs:
 
             ### 功能
 
-            - 七个本地引擎：ZipVoice（中英克隆）、Kokoro-82M（54 预置音色，不支持克隆）、
-              VoxCPM2（30 语言）、Qwen3-TTS（10 语言）、LongCat-AudioDiT、dots.tts 与 CosyVoice3
-            - 声音库：参考音频与转录本地保存，一次录音重复使用；预置音色引擎自动隐藏录音区
-            - 生成历史、MP3 导出、清单驱动的引擎参数
+            - 18 个本地引擎：Kokoro、ZipVoice、VoxCPM2、Qwen3-TTS、LongCat-AudioDiT、
+              dots.tts、CosyVoice3、Chatterbox、MOSS-TTS、Ming-3.0-TTS、IndexTTS-2；
+              ASR（SenseVoice、FireRedASR2 CTC/AED、Qwen3-ASR）；音乐（ACE-Step、
+              Stable Audio、YuE2、MiniMax Music）；以及变声与降噪/人声分离
+            - 声音库：参考音频与转录本地保存；预置音色引擎自动隐藏录音区
+            - 有声书：TXT 导入自动分章，逐段指定声音/裁剪/增益/试听，书库整本播放
+              （倍速、拖动、按章跳转），导出 WAV/MP3/M4B（含按章 ZIP）
+            - 后处理效果链：压缩、EQ、混响、增益与预设，历史保留原始/处理后双版本
+            - 生僻字发音：逐次或全局「原文 => 替换」、文本内拼音注音
+            - 长文与有声书断点续跑：中断后只补未完成的分段
             - 手机遥控：局域网 HTTPS + 二维码配对 + 设备令牌，可随时撤销
-            - 桌面端自动检查更新；「设置 → 关于 → 更新通道」可切换是否接收预发布版本
+            - OpenAI 兼容 API、生成历史、MP3 导出
+            - 桌面端应用内自动更新；「设置 → 关于 → 更新通道」可切换预发布/稳定
             - 完全本地，无遥测
 
       - name: Publish updater manifest

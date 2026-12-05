@@ -2437,7 +2437,7 @@ dependencies = [
 
 [[package]]
 name = "laverock-core"
-version = "0.2.0-alpha"
+version = "0.3.0-alpha"
 dependencies = [
  "base64 0.22.1",
  "hound",
@@ -2452,7 +2452,7 @@ dependencies = [
 
 [[package]]
 name = "laverock-desktop"
-version = "0.2.0-alpha"
+version = "0.3.0-alpha"
 dependencies = [
  "rfd",
  "serde",
@@ -2466,7 +2466,7 @@ dependencies = [
 
 [[package]]
 name = "laverock-server"
-version = "0.2.0-alpha"
+version = "0.3.0-alpha"
 dependencies = [
  "axum",
  "axum-server",
