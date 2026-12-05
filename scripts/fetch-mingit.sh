@@ -14,8 +14,8 @@
 # Runs at bundle-time (CI release job and locally); no-op outside Windows
 # unless MINGIT_FORCE=1.
 #
-#   MINGIT_VERSION=2.56.0.4   override the pinned asset version
-#   MINGIT_WINDOWS_N=4        override the pinned .windows.N release suffix
+#   MINGIT_VERSION=2.56.1     override the pinned Git for Windows version
+#   MINGIT_WINDOWS_N=2        override the pinned .windows.N release suffix
 #   MINGIT_URL=...            override the whole download URL
 set -euo pipefail
 
@@ -38,10 +38,22 @@ if [ -x "$DEST/bin/bash.exe" ]; then
   exit 0
 fi
 
-VERSION="${MINGIT_VERSION:-2.56.0.4}"
-WIN="${MINGIT_WINDOWS_N:-4}"
-ASSET="PortableGit-${VERSION}-64-bit.7z.exe"
-URL="${MINGIT_URL:-https://github.com/git-for-windows/git/releases/download/v${VERSION}.windows.${WIN}/${ASSET}}"
+# The release tag is v<version>.windows.<n>, while the asset name appends
+# that <n> to the version (omitted when n is 1):
+#   v2.56.1.windows.2 -> PortableGit-2.56.1.2-64-bit.7z.exe
+#   v2.56.1.windows.1 -> PortableGit-2.56.1-64-bit.7z.exe
+VERSION="${MINGIT_VERSION:-2.56.1}"
+WIN="${MINGIT_WINDOWS_N:-2}"
+asset_name() { # version windows-n
+  local suffix=""
+  if [ "$2" != "1" ]; then suffix=".$2"; fi
+  echo "PortableGit-$1${suffix}-64-bit.7z.exe"
+}
+release_url() { # version windows-n asset
+  echo "https://github.com/git-for-windows/git/releases/download/v$1.windows.$2/$3"
+}
+ASSET="$(asset_name "$VERSION" "$WIN")"
+URL="${MINGIT_URL:-$(release_url "$VERSION" "$WIN" "$ASSET")}"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -51,11 +63,12 @@ download() { # url dest
   curl -fSL --retry 3 --retry-all-errors "$1" -o "$2"
 }
 if ! download "$URL" "$sfx"; then
-  # The asset's four-digit version does not encode the release's .windows.N
-  # suffix; probe neighbouring revisions before giving up.
-  for n in 1 2 3 5 6; do
-    cand="https://github.com/git-for-windows/git/releases/download/v${VERSION}.windows.${n}/${ASSET}"
-    if download "$cand" "$sfx"; then URL="$cand"; WIN="$n"; break; fi
+  # Git for Windows bumps the .windows.N suffix in place for a given
+  # version; probe neighbouring revisions before giving up.
+  for n in 1 2 3 4 5 6; do
+    cand_asset="$(asset_name "$VERSION" "$n")"
+    cand="$(release_url "$VERSION" "$n" "$cand_asset")"
+    if download "$cand" "$sfx"; then URL="$cand"; ASSET="$cand_asset"; WIN="$n"; break; fi
   done
 fi
 [ -s "$sfx" ] || { echo "could not download PortableGit from $URL" >&2; exit 1; }
