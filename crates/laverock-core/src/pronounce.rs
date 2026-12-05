@@ -49,7 +49,14 @@ const MAX_FROM_CHARS: usize = 64;
 const MAX_TO_CHARS: usize = 256;
 
 /// Parse one `原文 => 替换` line. A line without the separator is ignored.
+///
+/// A line whose first non-space character is `#` is a comment. Comments only
+/// work at the start of a line, so `#` inside a replacement is kept.
 pub fn parse_entry(raw: &str) -> Option<Replacement> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.starts_with('#') {
+        return None;
+    }
     let (from, to) = raw.split_once("=>")?;
     let from = from.trim();
     if from.is_empty() {
@@ -59,6 +66,36 @@ pub fn parse_entry(raw: &str) -> Option<Replacement> {
         from: from.to_string(),
         to: to.trim().to_string(),
     })
+}
+
+/// Parse a whole replacement table: one `原文 => 替换` per line, blank lines
+/// and `#` comments skipped. This is what the settings page's global table
+/// stores, so comments survive a save.
+pub fn parse_entries(raw: &str) -> Vec<Replacement> {
+    let mut list: Vec<Replacement> = raw.lines().filter_map(parse_entry).collect();
+    sanitize(&mut list);
+    list
+}
+
+/// Combine a global table with a request/segment table. The local table wins
+/// when both define the same `from`, so a per-synthesis entry can correct a
+/// global one. With `use_global` false only the local table is returned.
+pub fn combine(
+    global: &[Replacement],
+    local: &[Replacement],
+    use_global: bool,
+) -> Vec<Replacement> {
+    if !use_global {
+        return local.to_vec();
+    }
+    let mut out = global.to_vec();
+    for entry in local {
+        match out.iter().position(|existing| existing.from == entry.from) {
+            Some(index) => out[index] = entry.clone(),
+            None => out.push(entry.clone()),
+        }
+    }
+    out
 }
 
 /// Trim, drop empty entries and cap the list. Call before storing or applying
@@ -79,6 +116,12 @@ pub fn apply(text: &str, replacements: &[Replacement]) -> Result<String, Pronoun
     for entry in replacements {
         let from = entry.from.trim();
         if from.is_empty() {
+            continue;
+        }
+        // Skip entries that cannot match. Besides being faster, this keeps a
+        // malformed pinyin entry in the global table from breaking every
+        // synthesis: it only errors when its `from` actually occurs.
+        if !text.contains(from) {
             continue;
         }
         // A right-hand side that reads as toned pinyin is a pronunciation
@@ -1153,6 +1196,54 @@ mod tests {
         assert_eq!(parse_entry("=> 督城"), None);
         assert_eq!(parse_entry("都城"), None);
         assert_eq!(parse_entry("都 => ").unwrap().to, "");
+    }
+
+    #[test]
+    fn comments_work_only_at_the_start_of_a_line() {
+        assert_eq!(parse_entry("# 都城 => 督城"), None);
+        assert_eq!(parse_entry("   # 都城 => 督城"), None);
+        // A `#` inside the replacement is ordinary text.
+        assert_eq!(parse_entry("编号 => #1"), Some(entry("编号", "#1")));
+        let list = parse_entries(
+            "# 调试用\n\
+             都城 => 督城\n\
+             \n\
+             祆教 => 拜火教  # 行尾注释属于替换内容\n",
+        );
+        assert_eq!(
+            list,
+            vec![
+                entry("都城", "督城"),
+                entry("祆教", "拜火教  # 行尾注释属于替换内容"),
+            ]
+        );
+    }
+
+    #[test]
+    fn combine_lets_the_local_table_win() {
+        let global = vec![entry("都城", "督城"), entry("祆教", "拜火教")];
+        let local = vec![entry("都城", "兜城"), entry("崇祯", "崇桢")];
+        assert_eq!(
+            combine(&global, &local, true),
+            vec![
+                entry("都城", "兜城"),
+                entry("祆教", "拜火教"),
+                entry("崇祯", "崇桢"),
+            ]
+        );
+        assert_eq!(combine(&global, &local, false), local);
+    }
+
+    #[test]
+    fn an_unused_bad_pinyin_entry_does_not_break_synthesis() {
+        // The global table may contain an entry that only makes sense for
+        // other text; a malformed one must not fail unrelated requests.
+        let bad = entry("都城", "dū");
+        assert_eq!(
+            apply("我们都去", std::slice::from_ref(&bad)).unwrap(),
+            "我们都去"
+        );
+        assert!(apply("都城", &[bad]).is_err());
     }
 
     #[test]

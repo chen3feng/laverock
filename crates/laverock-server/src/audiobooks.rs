@@ -112,6 +112,9 @@ pub struct AudiobookSegment {
     /// changed list invalidates the cached audio like any other edit.
     #[serde(default)]
     pub pronunciations: Vec<Replacement>,
+    /// Skip the settings page's global pronunciation table for this segment.
+    #[serde(default)]
+    pub ignore_global_pronounce: bool,
     /// Server-owned: relative path of the generated WAV.
     #[serde(default)]
     pub tts_path: String,
@@ -138,6 +141,7 @@ impl Default for AudiobookSegment {
             trim: default_trim(),
             gain_db: 0.0,
             pronunciations: Vec::new(),
+            ignore_global_pronounce: false,
             tts_path: String::new(),
             tts_duration: 0.0,
             status: default_status(),
@@ -363,6 +367,36 @@ impl AudiobookStore {
             return Err(CoreError::NotFound(id.to_string()));
         }
         fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    /// Drop every book's generated segment audio and mark the segments
+    /// pending again. Called when the global pronunciation table changes,
+    /// since it affects text that was already synthesized.
+    pub fn invalidate_all_audio(&self) -> Result<()> {
+        for mut book in self.list()? {
+            let dir = self.dir(&book.id)?;
+            let mut touched = false;
+            for segment in book
+                .chapters
+                .iter_mut()
+                .flat_map(|chapter| chapter.segments.iter_mut())
+            {
+                if segment.tts_path.is_empty() && segment.status == default_status() {
+                    continue;
+                }
+                let previous = segment.clone();
+                segment.tts_path.clear();
+                segment.tts_duration = 0.0;
+                segment.status = default_status();
+                remove_segment_files(&dir, &segment.id, Some(&previous));
+                touched = true;
+            }
+            if touched {
+                book.updated_at = now_secs();
+                self.save(&book)?;
+            }
+        }
         Ok(())
     }
 
@@ -719,6 +753,7 @@ pub fn synthesize(
     manager: &EngineManager,
     profiles: &ProfileStore,
     chain: &EffectChain,
+    global_pronunciations: &[Replacement],
     book: &mut Audiobook,
     only: &[String],
     progress: &dyn Fn(usize, usize),
@@ -750,6 +785,13 @@ pub fn synthesize(
         progress(step, total);
         let (segment_id, audio) = {
             let segment = &book.chapters[chapter].segments[segment_index];
+            // The global table applies first; this segment's own entries win
+            // on the same `from`, and the checkbox can skip the global table.
+            let pronunciations = laverock_core::pronounce::combine(
+                global_pronunciations,
+                &segment.pronunciations,
+                !segment.ignore_global_pronounce,
+            );
             let audio = match synthesize_segment(
                 manager,
                 profiles,
@@ -761,7 +803,7 @@ pub fn synthesize(
                 &params,
                 SegmentInput {
                     text: &segment.text,
-                    pronunciations: &segment.pronunciations,
+                    pronunciations: &pronunciations,
                     voice_id: &segment.voice_id,
                     trim: segment.trim,
                     gain_db: segment.gain_db,
@@ -1145,6 +1187,7 @@ fn keep_generated_audio(dir: &Path, old: &[Chapter], new: &mut [Chapter], invali
                     && prev.trim == segment.trim
                     && prev.gain_db == segment.gain_db
                     && prev.pronunciations == segment.pronunciations
+                    && prev.ignore_global_pronounce == segment.ignore_global_pronounce
             });
         // A cache from before the MP3 switch may still be a WAV; trust the
         // path recorded on the old segment.
@@ -1468,6 +1511,76 @@ mod tests {
             .unwrap();
         assert!(overridden.chapters[0].segments[0].tts_path.is_empty());
         assert_eq!(overridden.chapters[0].segments[0].status, "pending");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn toggling_the_global_ignore_flag_invalidates_its_audio() {
+        let (store, dir) = store("ignore-global");
+        let mut book = store.create("Book", "", "").unwrap();
+        book = store
+            .update(
+                &book.id,
+                Update {
+                    chapters: Some(vec![chapter("c1", "One", vec![segment("s1", "都城")])]),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        write_audio(&store, &mut book, "s1", &[0.1; 800]);
+
+        let ignored = store
+            .update(
+                &book.id,
+                Update {
+                    chapters: Some(vec![chapter(
+                        "c1",
+                        "One",
+                        vec![AudiobookSegment {
+                            id: "s1".into(),
+                            text: "都城".into(),
+                            ignore_global_pronounce: true,
+                            ..AudiobookSegment::default()
+                        }],
+                    )]),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        assert!(ignored.chapters[0].segments[0].tts_path.is_empty());
+        assert_eq!(ignored.chapters[0].segments[0].status, "pending");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn invalidating_all_audio_marks_every_segment_pending() {
+        let (store, dir) = store("invalidate-all");
+        let mut book = store.create("Book", "", "").unwrap();
+        book = store
+            .update(
+                &book.id,
+                Update {
+                    chapters: Some(vec![
+                        chapter("c1", "One", vec![segment("s1", "a"), segment("s2", "b")]),
+                        chapter("c2", "Two", vec![segment("s3", "c")]),
+                    ]),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        for id in ["s1", "s2", "s3"] {
+            write_audio(&store, &mut book, id, &[0.1; 800]);
+        }
+
+        store.invalidate_all_audio().unwrap();
+        let book = store.get(&book.id).unwrap();
+        for segment in book.chapters.iter().flat_map(|c| c.segments.iter()) {
+            assert!(segment.tts_path.is_empty(), "{} kept a path", segment.id);
+            assert_eq!(segment.status, "pending");
+            assert!(store.segment_media(&book.id, &segment.id).is_err());
+        }
 
         let _ = fs::remove_dir_all(dir);
     }

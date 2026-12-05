@@ -49,6 +49,16 @@
         </div>
       </div>
 
+      <div class="card" id="pronounceSettings" hidden>
+        <label for="globalPronounce" data-i18n="settings.pronounce">全局发音替换（合成页 / 有声书 / API）</label>
+        <textarea id="globalPronounce" rows="5" data-i18n-ph="settings.pronounce.ph" placeholder="都城 => dū chéng"></textarea>
+        <div class="hint" data-i18n="settings.pronounce.hint">全局表对合成页、有声书和 OpenAI 兼容 API 的合成生效，按文本直接替换，不理解上下文。多音字放在这里风险较高：请写完整的词或带上下文的短语（如「都城 => dū chéng」），不要只替换单个多音字；依赖上下文才能定音的字，建议在合成页或有声书段落里按次替换。以 # 开头的行是注释。修改后，已生成的有声书音频会标记为待重新生成。</div>
+        <div class="actions" style="margin-top:14px">
+          <button id="savePronounce" type="button" data-i18n="settings.save">保存设置</button>
+          <span class="hint" id="pronounceHint"></span>
+        </div>
+      </div>
+
       <div class="card" id="remoteCard" hidden>
         <label data-i18n="settings.remote">手机遥控</label>
         <div class="prompt-box" style="justify-content:space-between">

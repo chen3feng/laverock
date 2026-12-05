@@ -729,6 +729,7 @@ function newBookSegment() {
     trim: true,
     gain_db: 0,
     pronunciations: [],
+    ignore_global_pronounce: false,
     tts_path: '',
     tts_duration: 0,
     status: 'pending',
@@ -758,10 +759,14 @@ function bookSegmentRow(segment, chapterIndex, index) {
       </div>
     </div>
     <textarea class="book-seg-text" rows="2" data-i18n-ph="audiobooks.segment.ph"></textarea>
-    <details class="book-seg-pron"${(segment.pronunciations || []).length ? ' open' : ''}>
+    <details class="book-seg-pron"${(segment.pronunciations || []).length || segment.ignore_global_pronounce ? ' open' : ''}>
       <summary><span data-i18n="audiobooks.segment.pronounce">发音替换</span> <span class="hint book-seg-pron-count"></span></summary>
       <textarea class="book-seg-pron-text" rows="2" data-i18n-ph="audiobooks.segment.pronounce_ph"></textarea>
-      <div class="hint" data-i18n="audiobooks.segment.pronounce_hint">每行一条「原文 => 替换」，只影响这一段的合成，界面仍显示原文。多音字用同音字纠正，例如「都城 => 督城」。</div>
+      <div class="hint" data-i18n="audiobooks.segment.pronounce_hint">每行一条「原文 => 替换」，右侧可写同音字或带声调拼音；正文里也可内联写「都{dū}城」。以 # 开头的行是注释。设置页的全局表会先应用，这里相同的「原文」会覆盖它。只影响这一段的合成，界面仍显示原文。</div>
+      <label class="switch">
+        <input class="book-seg-pron-ignore" type="checkbox" />
+        <span data-i18n="audiobooks.segment.ignore_global">忽略全局替换表</span>
+      </label>
     </details>
     <div class="book-seg-controls">
       <label>${esc(t('audiobooks.segment.voice'))} <select class="book-seg-voice"></select></label>
@@ -774,6 +779,7 @@ function bookSegmentRow(segment, chapterIndex, index) {
   applyI18n(row);
   row.querySelector('.book-seg-text').value = segment.text || '';
   row.querySelector('.book-seg-pron-text').value = formatPronunciations(segment.pronunciations);
+  row.querySelector('.book-seg-pron-ignore').checked = !!segment.ignore_global_pronounce;
   row.querySelector('.book-seg-pron-count').textContent =
     (segment.pronunciations || []).length ? `(${segment.pronunciations.length})` : '';
   const voice = row.querySelector('.book-seg-voice');
@@ -834,6 +840,7 @@ function collectBookEditor() {
       trim: row.querySelector('.book-seg-trim').checked,
       gain_db: Number(row.querySelector('.book-seg-gain').value) || 0,
       pronunciations: parsePronunciations(row.querySelector('.book-seg-pron-text').value),
+      ignore_global_pronounce: row.querySelector('.book-seg-pron-ignore').checked,
     }));
     return {
       id: el.dataset.id,
@@ -868,6 +875,7 @@ function bookBody() {
         trim: segment.trim,
         gain_db: segment.gain_db,
         pronunciations: segment.pronunciations || [],
+        ignore_global_pronounce: !!segment.ignore_global_pronounce,
       })),
     })),
   };
@@ -972,6 +980,7 @@ async function previewSegment(chapterIndex, index, button) {
           trim: segment.trim,
           gain_db: segment.gain_db,
           pronunciations: segment.pronunciations || [],
+          ignore_global_pronounce: !!segment.ignore_global_pronounce,
         }),
       },
     );

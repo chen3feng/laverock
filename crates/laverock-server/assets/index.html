@@ -629,7 +629,11 @@
       <div class="card">
         <label for="pronounce" data-i18n="pronounce.label">发音替换（可选，仅本次合成）</label>
         <textarea id="pronounce" rows="2" data-i18n-ph="pronounce.ph" placeholder="都城 => dū chéng 或 都{dū}城"></textarea>
-        <div class="hint" data-i18n="pronounce.hint">每行一条「原文 => 替换」，右侧可写同音字或带声调拼音（「都城 => dū chéng」「都城 => du1 cheng2」）；正文里也可内联写「都{dū}城」。只影响送入引擎的文本，界面和历史仍显示原文。</div>
+        <div class="hint" data-i18n="pronounce.hint">每行一条「原文 => 替换」，右侧可写同音字或带声调拼音（「都城 => dū chéng」「都城 => du1 cheng2」）；正文里也可内联写「都{dū}城」。以 # 开头的行是注释。设置页的全局表会先应用，这里相同的「原文」会覆盖它。只影响送入引擎的文本，界面和历史仍显示原文。</div>
+        <label class="switch" style="margin-top:10px">
+          <input type="checkbox" id="ignoreGlobalPronounce" />
+          <span data-i18n="pronounce.ignore_global">忽略全局替换表（仅本次）</span>
+        </label>
       </div>
 
       <!-- Controls are generated from the engine's manifest parameters.
@@ -1181,6 +1185,16 @@
         </div>
       </div>
 
+      <div class="card" id="pronounceSettings" hidden>
+        <label for="globalPronounce" data-i18n="settings.pronounce">全局发音替换（合成页 / 有声书 / API）</label>
+        <textarea id="globalPronounce" rows="5" data-i18n-ph="settings.pronounce.ph" placeholder="都城 => dū chéng"></textarea>
+        <div class="hint" data-i18n="settings.pronounce.hint">全局表对合成页、有声书和 OpenAI 兼容 API 的合成生效，按文本直接替换，不理解上下文。多音字放在这里风险较高：请写完整的词或带上下文的短语（如「都城 => dū chéng」），不要只替换单个多音字；依赖上下文才能定音的字，建议在合成页或有声书段落里按次替换。以 # 开头的行是注释。修改后，已生成的有声书音频会标记为待重新生成。</div>
+        <div class="actions" style="margin-top:14px">
+          <button id="savePronounce" type="button" data-i18n="settings.save">保存设置</button>
+          <span class="hint" id="pronounceHint"></span>
+        </div>
+      </div>
+
       <div class="card" id="remoteCard" hidden>
         <label data-i18n="settings.remote">手机遥控</label>
         <div class="prompt-box" style="justify-content:space-between">
@@ -1402,7 +1416,8 @@ addI18n({
     'text.label': '要合成的文字', 'text.ph': '输入中文或 English 文本……',
     'pronounce.label': '发音替换（可选，仅本次合成）',
     'pronounce.ph': '都城 => dū chéng 或 都{dū}城',
-    'pronounce.hint': '每行一条「原文 => 替换」，右侧可写同音字或带声调拼音（「都城 => dū chéng」「都城 => du1 cheng2」）；正文里也可内联写「都{dū}城」。只影响送入引擎的文本，界面和历史仍显示原文。',
+    'pronounce.hint': '每行一条「原文 => 替换」，右侧可写同音字或带声调拼音（「都城 => dū chéng」「都城 => du1 cheng2」）；正文里也可内联写「都{dū}城」。以 # 开头的行是注释。设置页的全局表会先应用，这里相同的「原文」会覆盖它。只影响送入引擎的文本，界面和历史仍显示原文。',
+    'pronounce.ignore_global': '忽略全局替换表（仅本次）',
     'go': '生成语音', 'download.wav': '下载 WAV', 'download.mp3': '下载 MP3',
     'synth.samples': '候选项',
     'synth.samples_hint': '一次生成多段候选项逐一试听，选中满意的再下载。克隆引擎会通过不同的种子/采样本产生差异。',
@@ -1427,7 +1442,8 @@ addI18n({
     'text.label': 'Text to synthesize', 'text.ph': 'Type Chinese or English text…',
     'pronounce.label': 'Pronunciation overrides (optional, this request only)',
     'pronounce.ph': '都城 => dū chéng or 都{dū}城',
-    'pronounce.hint': 'One “original => replacement” per line. The right side may be a homophone or toned pinyin (“都城 => dū chéng”, “都城 => du1 cheng2”); you can also annotate inline as “都{dū}城”. Only the text sent to the engine changes; the UI and history keep the original.',
+    'pronounce.hint': 'One “original => replacement” per line. The right side may be a homophone or toned pinyin (“都城 => dū chéng”, “都城 => du1 cheng2”); you can also annotate inline as “都{dū}城”. Lines starting with # are comments. The global table from Settings applies first; an entry here with the same original wins. Only the text sent to the engine changes; the UI and history keep the original.',
+    'pronounce.ignore_global': 'Ignore the global table (this request only)',
     'go': 'Generate', 'download.wav': 'Download WAV', 'download.mp3': 'Download MP3',
     'synth.samples': 'Takes',
     'synth.samples_hint': 'Generate several takes at once to audition side by side, then download the one you like. Cloning engines vary them via seed/sampling.',
@@ -1945,7 +1961,7 @@ addI18n({
 addI18n({
   zh: {
     'settings.title': '设置',
-    'settings.sub': '下载网络、手机遥控与关于信息。',
+    'settings.sub': '下载网络、全局发音、手机遥控与关于信息。',
     'settings.downloads': '下载网络',
     'settings.downloads.hint': '代理与镜像只影响模型下载脚本，不会改变本机推理。',
     'proxy': '代理', 'proxy.system': '跟随系统代理（默认）', 'proxy.manual': '手动指定',
@@ -1960,6 +1976,10 @@ addI18n({
     'settings.ffmpeg.found': '已找到：{path}',
     'settings.ffmpeg.missing': '未找到 ffmpeg。导入视频前请安装，或在上方填写可执行文件路径。',
     'settings.save': '保存设置',
+    'settings.pronounce': '全局发音替换（合成页 / 有声书 / API）',
+    'settings.pronounce.ph': '都城 => dū chéng',
+    'settings.pronounce.hint': '全局表对合成页、有声书和 OpenAI 兼容 API 的合成生效，按文本直接替换，不理解上下文。多音字放在这里风险较高：请写完整的词或带上下文的短语（如「都城 => dū chéng」），不要只替换单个多音字；依赖上下文才能定音的字，建议在合成页或有声书段落里按次替换。以 # 开头的行是注释。修改后，已生成的有声书音频会标记为待重新生成。',
+    'settings.pronounce.saved': '发音替换已保存，新的合成立即生效；已有有声书需重新生成。',
     'settings.remote': '手机遥控',
     'lan.hint.default': '开启后，同一 Wi-Fi 下的手机经配对即可访问同一套界面',
     'lan.access': '局域网访问', 'pair.qr': '生成配对二维码',
@@ -1989,7 +2009,7 @@ addI18n({
   },
   en: {
     'settings.title': 'Settings',
-    'settings.sub': 'Downloads, phone remote control and about.',
+    'settings.sub': 'Downloads, global pronunciation, phone remote control and about.',
     'settings.downloads': 'Downloads',
     'settings.downloads.hint': 'Proxy and mirrors only affect model download scripts, never local inference.',
     'proxy': 'Proxy', 'proxy.system': 'Follow system proxy (default)', 'proxy.manual': 'Manual',
@@ -2004,6 +2024,10 @@ addI18n({
     'settings.ffmpeg.found': 'Found: {path}',
     'settings.ffmpeg.missing': 'ffmpeg was not found. Install it, or enter the executable path above, to import video.',
     'settings.save': 'Save settings',
+    'settings.pronounce': 'Global pronunciation overrides (Synthesize / Audiobooks / API)',
+    'settings.pronounce.ph': '都城 => dū chéng',
+    'settings.pronounce.hint': 'The global table applies to the Synthesize page, audiobooks and the OpenAI-compatible API, and replaces text literally; it does not understand context. Polyphonic characters are risky here: prefer a whole word or a phrase that carries its context (e.g. 都城 => dū chéng), not a single character. If the reading depends on context, override it per synthesis instead. Lines starting with # are comments. Saving a change marks existing audiobook audio for regeneration.',
+    'settings.pronounce.saved': 'Pronunciation overrides saved; new synthesis uses them immediately. Existing audiobooks need re-generating.',
     'settings.remote': 'Phone remote',
     'lan.hint.default': 'When enabled, a phone on the same Wi-Fi can pair and use the same interface',
     'lan.access': 'LAN access', 'pair.qr': 'Show pairing QR code',
@@ -2185,7 +2209,8 @@ addI18n({
     'audiobooks.segment.gain': '音量 (dB)',
     'audiobooks.segment.pronounce': '发音替换',
     'audiobooks.segment.pronounce_ph': '都城 => dū chéng',
-    'audiobooks.segment.pronounce_hint': '每行一条「原文 => 替换」，右侧可写同音字或带声调拼音；正文里也可内联写「都{dū}城」。只影响这一段的合成，界面仍显示原文。',
+    'audiobooks.segment.pronounce_hint': '每行一条「原文 => 替换」，右侧可写同音字或带声调拼音；正文里也可内联写「都{dū}城」。以 # 开头的行是注释。设置页的全局表会先应用，这里相同的「原文」会覆盖它。只影响这一段的合成，界面仍显示原文。',
+    'audiobooks.segment.ignore_global': '忽略全局替换表',
     'audiobooks.segment.play': '播放这一段',
     'audiobooks.segment.preview': '合成并试听这一段（不保存）',
     'audiobooks.segment.preview_empty': '这一段还没有文字。',
@@ -2288,7 +2313,8 @@ addI18n({
     'audiobooks.segment.gain': 'Gain (dB)',
     'audiobooks.segment.pronounce': 'Pronunciation overrides',
     'audiobooks.segment.pronounce_ph': '都城 => dū chéng',
-    'audiobooks.segment.pronounce_hint': 'One “original => replacement” per line; the right side may be a homophone or toned pinyin. You can also annotate inline as 都{dū}城. Only this segment’s synthesis changes; the UI keeps the original.',
+    'audiobooks.segment.pronounce_hint': 'One “original => replacement” per line; the right side may be a homophone or toned pinyin. You can also annotate inline as 都{dū}城. Lines starting with # are comments. The global table from Settings applies first; an entry here with the same original wins. Only this segment’s synthesis changes; the UI keeps the original.',
+    'audiobooks.segment.ignore_global': 'Ignore the global table',
     'audiobooks.segment.play': 'Play this segment',
     'audiobooks.segment.preview': 'Synthesize and preview this segment (not saved)',
     'audiobooks.segment.preview_empty': 'This segment has no text yet.',
@@ -5614,6 +5640,9 @@ $('go').onclick = async () => {
   for (const entry of parsePronunciations($('pronounce') ? $('pronounce').value : '')) {
     fd.append('pronounce', `${entry.from} => ${entry.to}`);
   }
+  if ($('ignoreGlobalPronounce') && $('ignoreGlobalPronounce').checked) {
+    fd.append('ignore_global_pronounce', '1');
+  }
   if (isClone) {
     if (saved) {
       fd.append('profile_id', saved.id);
@@ -7316,11 +7345,13 @@ function setFfmpegHint(bin) {
 async function loadSettingsPage() {
   if (!session.loopback) {
     $('downloadSettings').hidden = true;
+    $('pronounceSettings').hidden = true;
     $('phoneSettings').hidden = false;
     $('updateChannelRow').hidden = true;
     return;
   }
   $('downloadSettings').hidden = false;
+  $('pronounceSettings').hidden = false;
   $('phoneSettings').hidden = true;
   $('updateChannelRow').hidden = false;
   loadSystem();
@@ -7334,22 +7365,30 @@ async function loadSettingsPage() {
     setPreset('pip', s.pip_index || '', PIP_PRESETS);
     $('workspaceDir').value = s.workspace_dir || '';
     $('ffmpegPath').value = s.ffmpeg_path || '';
+    $('globalPronounce').value = s.pronunciations || '';
     $('updateChannel').value = s.update_channel || 'prerelease';
     setFfmpegHint(s.ffmpeg_bin || '');
     $('pathModels').textContent = s.models_dir || '—';
     $('pathTools').textContent = s.tools_dir || (t("ui.not_found"));
     $('pathScripts').textContent = s.scripts_dir || (t("ui.not_found"));
     serverSettings = s;
-    $('settingsHint').className = 'hint';
-    $('settingsHint').textContent = '';
+    for (const id of ['settingsHint', 'pronounceHint']) {
+      $(id).className = 'hint';
+      $(id).textContent = '';
+    }
   } catch (e) {
     $('settingsHint').className = 'hint err';
     $('settingsHint').textContent = (t("ui.failed_to_load_settings")) + e.message;
   }
 }
 
-$('saveSettings').onclick = async () => {
-  const hint = $('settingsHint');
+// Both cards share the same settings object, so either save button submits
+// every field (the endpoint replaces the whole Settings struct).
+async function saveSettingsNow(hint, successKey) {
+  for (const id of ['settingsHint', 'pronounceHint']) {
+    $(id).className = 'hint';
+    $(id).textContent = '';
+  }
   const body = {
     proxy_mode: $('proxyMode').value,
     proxy: $('proxy').value.trim(),
@@ -7358,6 +7397,7 @@ $('saveSettings').onclick = async () => {
     workspace_dir: $('workspaceDir').value.trim(),
     ffmpeg_path: $('ffmpegPath').value.trim(),
     language: localStorage.getItem('laverock.lang') || '',
+    pronunciations: $('globalPronounce').value,
     update_channel: $('updateChannel').value,
   };
   try {
@@ -7373,9 +7413,10 @@ $('saveSettings').onclick = async () => {
     setPreset('pip', saved.pip_index || '', PIP_PRESETS);
     $('ffmpegPath').value = saved.ffmpeg_path || '';
     setFfmpegHint(saved.ffmpeg_bin || '');
+    $('globalPronounce').value = saved.pronunciations || '';
     hint.className = 'hint ok';
-    hint.textContent = t("ui.saved_applies_to_the_next");
-    toast(t("ui.download_settings_saved"));
+    hint.textContent = t(successKey);
+    toast(t(successKey));
     serverSettings = saved;
     // The projects page's file picker follows the detected ffmpeg.
     await loadHealth();
@@ -7383,7 +7424,10 @@ $('saveSettings').onclick = async () => {
     hint.className = 'hint err';
     hint.textContent = (t("ui.save_failed")) + e.message;
   }
-};
+}
+
+$('saveSettings').onclick = () => saveSettingsNow($('settingsHint'), 'ui.saved_applies_to_the_next');
+$('savePronounce').onclick = () => saveSettingsNow($('pronounceHint'), 'settings.pronounce.saved');
 
 // ---------------------------------------------------------------- transcribe
 
@@ -8546,6 +8590,7 @@ function newBookSegment() {
     trim: true,
     gain_db: 0,
     pronunciations: [],
+    ignore_global_pronounce: false,
     tts_path: '',
     tts_duration: 0,
     status: 'pending',
@@ -8575,10 +8620,14 @@ function bookSegmentRow(segment, chapterIndex, index) {
       </div>
     </div>
     <textarea class="book-seg-text" rows="2" data-i18n-ph="audiobooks.segment.ph"></textarea>
-    <details class="book-seg-pron"${(segment.pronunciations || []).length ? ' open' : ''}>
+    <details class="book-seg-pron"${(segment.pronunciations || []).length || segment.ignore_global_pronounce ? ' open' : ''}>
       <summary><span data-i18n="audiobooks.segment.pronounce">发音替换</span> <span class="hint book-seg-pron-count"></span></summary>
       <textarea class="book-seg-pron-text" rows="2" data-i18n-ph="audiobooks.segment.pronounce_ph"></textarea>
-      <div class="hint" data-i18n="audiobooks.segment.pronounce_hint">每行一条「原文 => 替换」，只影响这一段的合成，界面仍显示原文。多音字用同音字纠正，例如「都城 => 督城」。</div>
+      <div class="hint" data-i18n="audiobooks.segment.pronounce_hint">每行一条「原文 => 替换」，右侧可写同音字或带声调拼音；正文里也可内联写「都{dū}城」。以 # 开头的行是注释。设置页的全局表会先应用，这里相同的「原文」会覆盖它。只影响这一段的合成，界面仍显示原文。</div>
+      <label class="switch">
+        <input class="book-seg-pron-ignore" type="checkbox" />
+        <span data-i18n="audiobooks.segment.ignore_global">忽略全局替换表</span>
+      </label>
     </details>
     <div class="book-seg-controls">
       <label>${esc(t('audiobooks.segment.voice'))} <select class="book-seg-voice"></select></label>
@@ -8591,6 +8640,7 @@ function bookSegmentRow(segment, chapterIndex, index) {
   applyI18n(row);
   row.querySelector('.book-seg-text').value = segment.text || '';
   row.querySelector('.book-seg-pron-text').value = formatPronunciations(segment.pronunciations);
+  row.querySelector('.book-seg-pron-ignore').checked = !!segment.ignore_global_pronounce;
   row.querySelector('.book-seg-pron-count').textContent =
     (segment.pronunciations || []).length ? `(${segment.pronunciations.length})` : '';
   const voice = row.querySelector('.book-seg-voice');
@@ -8651,6 +8701,7 @@ function collectBookEditor() {
       trim: row.querySelector('.book-seg-trim').checked,
       gain_db: Number(row.querySelector('.book-seg-gain').value) || 0,
       pronunciations: parsePronunciations(row.querySelector('.book-seg-pron-text').value),
+      ignore_global_pronounce: row.querySelector('.book-seg-pron-ignore').checked,
     }));
     return {
       id: el.dataset.id,
@@ -8685,6 +8736,7 @@ function bookBody() {
         trim: segment.trim,
         gain_db: segment.gain_db,
         pronunciations: segment.pronunciations || [],
+        ignore_global_pronounce: !!segment.ignore_global_pronounce,
       })),
     })),
   };
@@ -8789,6 +8841,7 @@ async function previewSegment(chapterIndex, index, button) {
           trim: segment.trim,
           gain_db: segment.gain_db,
           pronunciations: segment.pronunciations || [],
+          ignore_global_pronounce: !!segment.ignore_global_pronounce,
         }),
       },
     );
