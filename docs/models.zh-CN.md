@@ -449,7 +449,6 @@ INT8 模型没有可加速的算子。上表 Kokoro 一行仍是 INT8 的数字�
 | ACE-Step 音乐 | 建议 12 GB 以上显存；8 GB 显卡使用 CPU/offload |
 | Stable Audio 3 | 小模型在 8 GB 显存上即可运行；Medium 约需两倍内存 |
 | YuE2 3B / MiniMax Music 3 | 12 GB / 16 GB 物理内存；不足时「模型」页禁用安装 |
-| YuE2 3B / MiniMax Music 3 | 12 GB / 16 GB 物理内存；不足时「模型」页禁用安装 |
 | Python 引擎（Qwen3-TTS、LongCat、Ming、Chatterbox） | Python 3.10–3.12；脚本自动创建隔离 venv |
 | MOSS-TTS | 仅 macOS/Linux（Windows 上不提供）；下载预编译运行时；一次性转换分词器需要 Python 3 |
 | Windows 上应用内安装 | Git for Windows 提供的 `bash` |

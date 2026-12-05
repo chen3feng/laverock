@@ -38,13 +38,24 @@ The desktop shell sets `LAVEROCK_DATA_DIR`, `LAVEROCK_MODELS_DIR`,
 The data directory holds:
 
 ```text
-profiles/     saved voices (a WAV plus metadata per voice)
-history/      generated audio, newest first (capped at 100 entries / 1 GiB)
-synth-cache/  pieces of interrupted long-text runs (pruned after 7 days)
-tls/          self-signed certificate for the LAN listener
-settings.json download proxy, mirrors, UI language, workspace root
-remote.json   paired phones (SHA-256 hashes, mode 0600)
+profiles/          saved voices (a WAV plus metadata per voice)
+captures/          recording-library takes (audio, transcript, cleanup state)
+projects/          subtitle projects (source media, cues, mixes, exports)
+audiobooks/        books (book.json, per-segment MP3 cache, exports)
+history/           generated audio and transcripts, newest first
+                   (capped at 100 entries / 1 GiB)
+synth-cache/       pieces of interrupted long-text runs (pruned after 7 days)
+jobs/              background-job artifacts (removed after a day)
+effect-presets.json named post-processing chains
+tls/               self-signed certificate for the LAN listener
+settings.json      download proxy, mirrors, UI language, workspace root
+remote.json        paired phones (SHA-256 hashes, mode 0600)
 ```
+
+Audiobooks and subtitle projects keep their generated audio inside their own
+directories, so deleting a book or project removes its audio and exports
+together. Audio-tool results are job artifacts under `jobs/` and disappear
+after a day; they never enter history.
 
 To move models and venvs to another drive, set **workspace directory** in
 the app's settings: models then live in `<workspace>/models` and venvs in

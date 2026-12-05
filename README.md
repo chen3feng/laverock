@@ -4,14 +4,17 @@ English | [中文](README.zh-CN.md)
 
 A local-first voice cloning studio. Speech synthesis and voice cloning run
 entirely on your own computer — no cloud account, API key or upload. One
-desktop app brings together a model manager, a saved-voice library, a
-generation history and a phone remote that joins over your local network.
+desktop app brings together a model manager, a recording and voice library,
+long-form tools for subtitles and audiobooks, a generation history and a
+phone remote that joins over your local network.
 
 ## What it does
 
 - **Voice cloning and preset voices** — save 3–10 s of speech as a named
   voice, then have any cloning engine read new text in it. Engines without a
   reference clip are covered by preset-voice and voice-design modes.
+  Pronunciation overrides fix polyphonic characters and names, and a
+  post-processing chain adds trim, EQ, compression, reverb and more.
 - **Music generation and editing** — describe a style and optionally add
   lyrics; ACE-Step renders a complete 48 kHz stereo song locally, while
   Stable Audio 3 covers background music, sound effects, init-audio and
@@ -20,13 +23,21 @@ generation history and a phone remote that joins over your local network.
 - **Voice conversion** — turn an existing recording into a saved voice while
   keeping its words and timing. Seed-VC runs on the same local runtime, and
   long conversions continue as background jobs.
-- **Speech transcription** — transcribe a recording or audio file on-device,
-  with text appearing live as you speak; edit it and export TXT, SRT or VTT;
-  every transcript stays in history.
-- **18 models behind one interface** — from a 135 MB ONNX model that runs in
-  real time on CPU to 2B diffusion and LLM systems, plus text-to-music and
-  voice conversion. Install, update and remove them from the app, with live
-  download progress.
+- **Speech transcription and live dictation** — transcribe a recording or
+  audio file on-device, with text appearing live as you speak; export TXT,
+  SRT or VTT, and keep every transcript in history.
+- **Audiobooks** — import a TXT novel, split it into chapters and segments,
+  choose a voice per segment, generate the whole book (resuming where a run
+  stopped), then export WAV, chaptered MP3 or M4B.
+- **Subtitles and dubbing** — import audio or video, transcribe it, fix the
+  timeline, translate cues, dub them with a chosen voice, mix the dub over
+  the source and export SRT/VTT, audio or a finished video.
+- **Audio tools** — remove background noise or separate vocals and
+  accompaniment from any WAV, without adding it to the library.
+- **20 models behind one interface** — from a 135 MB ONNX model that runs in
+  real time on CPU to 2B diffusion and LLM systems, plus text-to-music,
+  speech recognition and voice conversion. Install, update and remove them
+  from the app, with live download progress.
 - **Recording library and voices** — every recording becomes a take,
   transcribed automatically with on-device speech recognition. A take can
   have room noise or background music removed before it conditions a voice;
@@ -93,8 +104,13 @@ Requirements, per-engine notes and manual install scripts are in
 
 ## Documentation
 
+The [user manual](docs/manual/index.md) walks through every page of the app.
+The [documentation index](docs/index.md) lists all guides and reference
+pages.
+
 | Document | Contents |
 | --- | --- |
+| [User manual](docs/manual/index.md) | first run, navigation, and a guide for each page |
 | [Models](docs/models.md) | catalog, capabilities, speed, requirements, manual installation, credits |
 | [Voice quality](docs/quality.md) | how natural each engine sounds, how closely it clones, how well it holds up |
 | [HTTP API](docs/api.md) | REST endpoints, examples, OpenAI-compatible API |
