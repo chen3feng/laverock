@@ -383,7 +383,7 @@ Two forms can be mixed:
 
    ```text
    # Rare characters and fixed names suit the global table
-   祆教 => 拜火教
+   祆教 => 仙教
    都城 => dū chéng
    都城 => du1 cheng2
    ```
@@ -403,8 +403,11 @@ with the same original wins, so it can correct a global one. Only the text
 handed to the engine changes, and the replacement result never appears in the
 UI or history; inline annotations are stripped from history and kept only in
 the editor. For a heteronym, a homophone works (`都城 => 督城` forces the dū
-reading of 都 without touching dōu occurrences in the same segment); for a
-rare character, a synonym works (`祆教 => 拜火教`).
+reading of 都 without touching dōu occurrences in the same segment); a rare
+character can be replaced by a homophone too (`祆教 => 仙教`). When picking a
+homophone, prefer a character with only one reading — a polyphonic substitute
+may be read the wrong way again. Synonyms are supported but used far less
+often.
 
 No engine accepts pinyin or SSML per request: the Kokoro / ZipVoice lexicons
 are model-wide dictionaries with no per-request override, and IndexTTS-2's

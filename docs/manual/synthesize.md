@@ -51,20 +51,24 @@ chunking. The result is joined with short pauses.
 
 ### 4. Fix pronunciation (optional)
 
-Use **Pronunciation overrides** when an engine reads a character or name
-wrongly. The syntax is one rule per line:
+Engines differ in how well they handle rare characters and heteronyms. Use
+**Pronunciation overrides** when an engine reads a character or name wrongly.
+The syntax is one rule per line:
 
 ```text
 # Rare characters and fixed names
-祆教 => 拜火教
+祆教 => 仙教
 都城 => dū chéng
 都城 => du1 cheng2
 ```
 
 The right side may be a homophone, a synonym, or toned pinyin (tone marks or
-tone numbers). You can also annotate inline: `都{dū}城`, `都城{dū chéng}很大`.
-An annotation applies to the N characters immediately before the braces,
-where N is the number of pinyin syllables.
+tone numbers). Homophones are by far the most common choice; synonyms are
+supported but rarely needed. When picking a homophone, prefer a character with
+only one reading — a polyphonic substitute may be read the wrong way again.
+You can also annotate inline: `都{dū}城`, `都城{dū chéng}很大`. An annotation
+applies to the N characters immediately before the braces, where N is the
+number of pinyin syllables.
 
 The global table from **Settings** applies first; an entry here with the same
 original wins. Tick **Ignore the global table** to skip it for this run. Only
