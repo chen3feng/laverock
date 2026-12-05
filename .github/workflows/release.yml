@@ -96,8 +96,7 @@ jobs:
             target/${{ matrix.triple }}/release/bundle/macos/*.app.tar.gz
             target/${{ matrix.triple }}/release/bundle/macos/*.app.tar.gz.sig
             target/${{ matrix.triple }}/release/bundle/nsis/*.exe
-            target/${{ matrix.triple }}/release/bundle/nsis/*.nsis.zip
-            target/${{ matrix.triple }}/release/bundle/nsis/*.nsis.zip.sig
+            target/${{ matrix.triple }}/release/bundle/nsis/*.exe.sig
 
   release:
     name: publish
