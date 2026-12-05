@@ -68,10 +68,11 @@ def main() -> None:
     if not root.is_dir():
         raise SystemExit(f"artifact directory does not exist: {root}")
 
-    # The macOS updater bundle is the .app tarball. Windows wraps the NSIS
-    # installer in a zip so the updater can unpack it before running.
+    # The macOS updater bundle is the .app tarball. On Windows the NSIS
+    # installer itself is the updater artifact; Tauri signs it in place as
+    # `<installer>.exe.sig` (older versions wrapped it in a .nsis.zip).
     macos = find_one(root, "*.app.tar.gz")
-    windows = find_one(root, "*.nsis.zip")
+    windows = find_one(root, "*-setup.exe")
 
     manifest = {
         "version": args.version,
