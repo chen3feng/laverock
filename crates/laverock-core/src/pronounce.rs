@@ -367,6 +367,10 @@ fn toned(c: char) -> Option<(char, char)> {
 /// pinyin-data + jieba frequencies: single-reading characters in the 4,000
 /// most common, with a frequency of at least 1,000, highest first. Syllables
 /// without such a character are absent and keep the original character.
+///
+/// `e1 -> 婀` is the one manual exception: pinyin-data also lists a rare ě
+/// reading, but 婀 is the only practical character that forces the ē reading
+/// (needed for 阿 in words like 阿谀 / 阿房宫).
 static SYLLABLE_HOMOPHONES: &[(&str, &str)] = &[
     ("ai1", "哀"),
     ("ai3", "矮"),
@@ -521,6 +525,9 @@ static SYLLABLE_HOMOPHONES: &[(&str, &str)] = &[
     ("duo2", "夺"),
     ("duo3", "躲"),
     ("duo4", "舵"),
+    // 婀 is normally ē (婀娜); pinyin-data also lists a rare ě, but it is
+    // the only practical character that can force ē for 阿 (ā/ē).
+    ("e1", "婀"),
     ("e2", "额"),
     ("e4", "鄂"),
     ("en1", "恩"),
@@ -1280,6 +1287,14 @@ mod tests {
         // Explicit braces also mark pinyin.
         let out = apply("都城", &[entry("都城", "{du1 cheng2}")]).unwrap();
         assert_eq!(out, "督成");
+    }
+
+    #[test]
+    fn pinyin_uses_the_manual_e1_homophone_for_polyphonic_a() {
+        // 阿 is ā/ē and therefore absent from the generated table; 婀 is the
+        // manual exception that lets pinyin force the ē reading.
+        let out = apply("阿谀奉承", &[entry("阿谀", "ē yú")]).unwrap();
+        assert_eq!(out, "婀鱼奉承");
     }
 
     #[test]
