@@ -38,6 +38,11 @@ pub enum UpdateChannel {
     Stable,
 }
 
+/// Cap on the raw global pronunciation text. The parser keeps at most
+/// [`laverock_core::pronounce::MAX_REPLACEMENTS`] entries, so this only stops
+/// a pathological paste from bloating `settings.json`.
+const MAX_PRONOUNCE_CHARS: usize = 8192;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -65,6 +70,10 @@ pub struct Settings {
     /// UI language: "" follows the browser, otherwise a code such as
     /// `zh` or `en`. Only the web UI interprets it.
     pub language: String,
+    /// Global `原文 => 替换` table applied to every synthesis. Kept as the
+    /// raw text so `#` comments survive a round-trip through the settings
+    /// page; it is parsed when a synthesis runs.
+    pub pronunciations: String,
     /// Whether update checks may offer pre-release versions.
     pub update_channel: UpdateChannel,
 }
@@ -116,10 +125,23 @@ impl Settings {
         Some((root.join("models"), root.join("tools")))
     }
 
+    /// The global pronunciation table with comments and blank lines skipped.
+    /// Parsing is cheap and keeps edits live without a restart.
+    pub fn pronunciation_list(&self) -> Vec<laverock_core::pronounce::Replacement> {
+        laverock_core::pronounce::parse_entries(&self.pronunciations)
+    }
+
     fn normalize(mut self) -> Result<Self> {
         self.proxy = self.proxy.trim().to_string();
         self.hf_endpoint = self.hf_endpoint.trim().trim_end_matches('/').to_string();
         self.pip_index = self.pip_index.trim().trim_end_matches('/').to_string();
+        // Comments are part of the value, so only the total length is capped;
+        // the parser drops blank/comment lines and caps the entry count.
+        self.pronunciations = self
+            .pronunciations
+            .chars()
+            .take(MAX_PRONOUNCE_CHARS)
+            .collect();
 
         match self.proxy_mode {
             ProxyMode::Manual if self.proxy.is_empty() => {
@@ -312,6 +334,7 @@ mod tests {
             workspace_dir: "  ".into(),
             ffmpeg_path: "  ".into(),
             language: String::new(),
+            pronunciations: String::new(),
             update_channel: UpdateChannel::default(),
         }
         .normalize()
@@ -353,6 +376,21 @@ mod tests {
     }
 
     #[test]
+    fn parses_the_global_pronunciation_table() {
+        let settings = Settings {
+            pronunciations: "# 调试\n都城 => dū chéng\n\n".into(),
+            ..Settings::default()
+        };
+        assert_eq!(
+            settings.pronunciation_list(),
+            vec![laverock_core::pronounce::Replacement {
+                from: "都城".into(),
+                to: "dū chéng".into(),
+            }]
+        );
+    }
+
+    #[test]
     fn manual_proxy_sets_both_spellings() {
         let settings = Settings {
             proxy_mode: ProxyMode::Manual,
@@ -362,6 +400,7 @@ mod tests {
             workspace_dir: String::new(),
             ffmpeg_path: String::new(),
             language: String::new(),
+            pronunciations: String::new(),
             update_channel: UpdateChannel::default(),
         };
         let env = settings.download_env(None);

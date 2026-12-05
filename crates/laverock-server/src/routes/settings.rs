@@ -118,6 +118,7 @@ fn settings_json(state: &AppState) -> serde_json::Value {
         "ffmpeg_path": settings.ffmpeg_path,
         "ffmpeg_bin": ffmpeg_bin,
         "language": settings.language,
+        "pronunciations": settings.pronunciations,
         "update_channel": settings.update_channel,
         "models_dir": state.models.models_dir().display().to_string(),
         "tools_dir": state.models.tools_dir().map(|p| p.display().to_string()),
@@ -133,6 +134,20 @@ async fn set_settings(
     if !is_loopback(&peer) {
         return Err(ApiError::forbidden());
     }
+    // A changed global table invalidates every audiobook segment's audio, so
+    // the book shows pending instead of silently keeping stale audio. Compare
+    // parsed lists so comment/whitespace edits do not wipe caches.
+    let changed = state.settings.get().pronunciation_list() != body.pronunciation_list();
     state.settings.update(body)?;
+    if changed {
+        // Invalidation is best effort: the settings are already saved, and a
+        // disk error here should not make the UI think the save failed.
+        let books = state.audiobooks.clone();
+        match tokio::task::spawn_blocking(move || books.invalidate_all_audio()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!("invalidate audiobook audio failed: {e}"),
+            Err(e) => tracing::warn!("invalidate audiobook audio panicked: {e}"),
+        }
+    }
     Ok(Json(settings_json(&state)))
 }

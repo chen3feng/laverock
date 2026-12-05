@@ -214,6 +214,23 @@ pub async fn create_speech(
         );
     }
 
+    // The settings page's global pronunciation table applies here too. The
+    // API has no per-request opt-out, so a broken entry surfaces as a bad
+    // request; history keeps the original input.
+    let display_text = laverock_core::pronounce::strip_annotations(&text);
+    let spoken =
+        match laverock_core::pronounce::apply(&text, &state.settings.get().pronunciation_list()) {
+            Ok(spoken) => spoken,
+            Err(e) => {
+                return oai_error(
+                    StatusCode::BAD_REQUEST,
+                    &e.to_string(),
+                    "input",
+                    "invalid_pronunciation",
+                )
+            }
+        };
+
     // Engine selection: explicit id, an OpenAI alias, or the only engine.
     let mut engine_id = match body.model.as_deref() {
         Some(m) if !OPENAI_ALIASES.contains(&m) => {
@@ -307,7 +324,7 @@ pub async fn create_speech(
         Err(e) => return core_error(e),
     };
     let mut request = SynthRequest {
-        text,
+        text: spoken,
         prompt_text: None,
         prompt_samples: Vec::new(),
         prompt_sr: 0,
@@ -362,7 +379,6 @@ pub async fn create_speech(
 
     let manager = state.manager.clone();
     let eid = engine_id.clone();
-    let spoken_text = request.text.clone();
     let audio = match tokio::task::spawn_blocking(move || manager.synthesize(&eid, &request)).await
     {
         Ok(Ok(a)) => a,
@@ -398,7 +414,7 @@ pub async fn create_speech(
         TaskKind::from_output_kind(&engine_kind),
         &engine_kind,
         None,
-        &spoken_text,
+        &display_text,
         &wav_bytes,
         audio.sample_rate,
         audio.channels,

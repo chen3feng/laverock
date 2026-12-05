@@ -255,6 +255,7 @@ async fn synthesize_book(
     let store = state.audiobooks.clone();
     let manager = state.manager.clone();
     let profiles = state.profiles.clone();
+    let global_pronunciations = state.settings.get().pronunciation_list();
     let lang = request_lang();
 
     let handle = tokio::task::spawn_blocking(move || {
@@ -281,7 +282,15 @@ async fn synthesize_book(
         };
         let cancelled = || worker.is_cancelled();
         match audiobooks::synthesize(
-            &store, &manager, &profiles, &chain, &mut book, &only, &report, &cancelled,
+            &store,
+            &manager,
+            &profiles,
+            &chain,
+            &global_pronunciations,
+            &mut book,
+            &only,
+            &report,
+            &cancelled,
         ) {
             Ok(count) if worker.is_cancelled() => worker.finish_cancelled(count as u32),
             Ok(count) => worker.finish(count as u32),
@@ -543,6 +552,9 @@ struct PreviewRequest {
     /// Ad-hoc pronunciation overrides for this audition only.
     #[serde(default)]
     pronunciations: Vec<laverock_core::pronounce::Replacement>,
+    /// Skip the global table for this audition.
+    #[serde(default)]
+    ignore_global_pronounce: bool,
 }
 
 fn default_trim() -> bool {
@@ -596,8 +608,12 @@ async fn preview_segment(
     let profiles = state.profiles.clone();
     let default_voice = book.voice_id.clone();
     let raw_params = body.params.clone();
+    let ignore_global = body.ignore_global_pronounce;
     let mut pronunciations = body.pronunciations;
     laverock_core::pronounce::sanitize(&mut pronunciations);
+    let global = state.settings.get().pronunciation_list();
+    let pronunciations =
+        laverock_core::pronounce::combine(&global, &pronunciations, !ignore_global);
     let audio = tokio::task::spawn_blocking(move || {
         let defaults = manager.manifest_defaults(&engine_id)?;
         let params = audiobooks::synthesis_params(&manager, &engine_id, &raw_params)?;

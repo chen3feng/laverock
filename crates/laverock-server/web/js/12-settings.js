@@ -119,11 +119,13 @@ function setFfmpegHint(bin) {
 async function loadSettingsPage() {
   if (!session.loopback) {
     $('downloadSettings').hidden = true;
+    $('pronounceSettings').hidden = true;
     $('phoneSettings').hidden = false;
     $('updateChannelRow').hidden = true;
     return;
   }
   $('downloadSettings').hidden = false;
+  $('pronounceSettings').hidden = false;
   $('phoneSettings').hidden = true;
   $('updateChannelRow').hidden = false;
   loadSystem();
@@ -137,22 +139,30 @@ async function loadSettingsPage() {
     setPreset('pip', s.pip_index || '', PIP_PRESETS);
     $('workspaceDir').value = s.workspace_dir || '';
     $('ffmpegPath').value = s.ffmpeg_path || '';
+    $('globalPronounce').value = s.pronunciations || '';
     $('updateChannel').value = s.update_channel || 'prerelease';
     setFfmpegHint(s.ffmpeg_bin || '');
     $('pathModels').textContent = s.models_dir || '—';
     $('pathTools').textContent = s.tools_dir || (t("ui.not_found"));
     $('pathScripts').textContent = s.scripts_dir || (t("ui.not_found"));
     serverSettings = s;
-    $('settingsHint').className = 'hint';
-    $('settingsHint').textContent = '';
+    for (const id of ['settingsHint', 'pronounceHint']) {
+      $(id).className = 'hint';
+      $(id).textContent = '';
+    }
   } catch (e) {
     $('settingsHint').className = 'hint err';
     $('settingsHint').textContent = (t("ui.failed_to_load_settings")) + e.message;
   }
 }
 
-$('saveSettings').onclick = async () => {
-  const hint = $('settingsHint');
+// Both cards share the same settings object, so either save button submits
+// every field (the endpoint replaces the whole Settings struct).
+async function saveSettingsNow(hint, successKey) {
+  for (const id of ['settingsHint', 'pronounceHint']) {
+    $(id).className = 'hint';
+    $(id).textContent = '';
+  }
   const body = {
     proxy_mode: $('proxyMode').value,
     proxy: $('proxy').value.trim(),
@@ -161,6 +171,7 @@ $('saveSettings').onclick = async () => {
     workspace_dir: $('workspaceDir').value.trim(),
     ffmpeg_path: $('ffmpegPath').value.trim(),
     language: localStorage.getItem('laverock.lang') || '',
+    pronunciations: $('globalPronounce').value,
     update_channel: $('updateChannel').value,
   };
   try {
@@ -176,9 +187,10 @@ $('saveSettings').onclick = async () => {
     setPreset('pip', saved.pip_index || '', PIP_PRESETS);
     $('ffmpegPath').value = saved.ffmpeg_path || '';
     setFfmpegHint(saved.ffmpeg_bin || '');
+    $('globalPronounce').value = saved.pronunciations || '';
     hint.className = 'hint ok';
-    hint.textContent = t("ui.saved_applies_to_the_next");
-    toast(t("ui.download_settings_saved"));
+    hint.textContent = t(successKey);
+    toast(t(successKey));
     serverSettings = saved;
     // The projects page's file picker follows the detected ffmpeg.
     await loadHealth();
@@ -186,4 +198,7 @@ $('saveSettings').onclick = async () => {
     hint.className = 'hint err';
     hint.textContent = (t("ui.save_failed")) + e.message;
   }
-};
+}
+
+$('saveSettings').onclick = () => saveSettingsNow($('settingsHint'), 'ui.saved_applies_to_the_next');
+$('savePronounce').onclick = () => saveSettingsNow($('pronounceHint'), 'settings.pronounce.saved');

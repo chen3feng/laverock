@@ -303,6 +303,9 @@ $('go').onclick = async () => {
   for (const entry of parsePronunciations($('pronounce') ? $('pronounce').value : '')) {
     fd.append('pronounce', `${entry.from} => ${entry.to}`);
   }
+  if ($('ignoreGlobalPronounce') && $('ignoreGlobalPronounce').checked) {
+    fd.append('ignore_global_pronounce', '1');
+  }
   if (isClone) {
     if (saved) {
       fd.append('profile_id', saved.id);

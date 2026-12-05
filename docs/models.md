@@ -361,20 +361,28 @@ is the default for a fresh profile.
 
 Engines disagree on polyphonic characters and rare characters, and the same
 word can be read differently by another engine or voice. Laverock therefore
-keeps no global pronunciation dictionary; overrides are **ad hoc per
-synthesis**:
+has two layers of pronunciation overrides:
 
-- The Synthesize page's *Pronunciation overrides* apply to that one request.
-- Each audiobook segment has its own *Pronunciation overrides*, applied only
-  to that segment; re-generate the segment after changing them.
+- **Settings → Global pronunciation overrides** apply to the Synthesize page,
+  audiobooks and the OpenAI-compatible API by default. They suit stable
+  replacements such as rare characters and fixed proper nouns.
+- **The Synthesize page** and **each audiobook segment** have their own
+  *Pronunciation overrides*, applied only to that request or segment. They
+  suit context-dependent heteronyms. Both offer *Ignore the global table*.
+
+The global table replaces text literally and does not understand context, so
+polyphonic characters are risky there: write a whole word or a phrase that
+carries its context (e.g. `都城 => dū chéng`), not a single character. If the
+reading depends on context, override it per synthesis instead.
 
 Two forms can be mixed:
 
-1. A replacement table, one `original => replacement` per line. The right side
-   may be a homophone, a synonym, or toned pinyin:
+1. A replacement table, one `original => replacement` per line. A line that
+   starts with `#` is a comment. The right side may be a homophone, a synonym,
+   or toned pinyin:
 
    ```text
-   都城 => 督城
+   # Rare characters and fixed names suit the global table
    祆教 => 拜火教
    都城 => dū chéng
    都城 => du1 cheng2
@@ -390,17 +398,20 @@ so plain-text engines such as Qwen3 are forced to the right pronunciation. The
 built-in table covers about 800 toned syllables; a syllable without an entry
 keeps its original character, in which case write the homophone directly.
 
-Only the text handed to the engine changes. Replacement entries never appear
-in the UI or history; inline annotations are stripped from history and kept
-only in the editor. For a heteronym, a homophone works (`都城 => 督城` forces
-the dū reading of 都 without touching dōu occurrences in the same segment);
-for a rare character, a synonym works (`祆教 => 拜火教`).
+The global table applies first, then the request/segment table; a local entry
+with the same original wins, so it can correct a global one. Only the text
+handed to the engine changes, and the replacement result never appears in the
+UI or history; inline annotations are stripped from history and kept only in
+the editor. For a heteronym, a homophone works (`都城 => 督城` forces the dū
+reading of 都 without touching dōu occurrences in the same segment); for a
+rare character, a synonym works (`祆教 => 拜火教`).
 
 No engine accepts pinyin or SSML per request: the Kokoro / ZipVoice lexicons
 are model-wide dictionaries with no per-request override, and IndexTTS-2's
 inline pinyin does not work on the GGUF weights used here. Laverock therefore
 turns pinyin into homophones itself. Changing a segment's override list
-invalidates its cached audio, so it must be generated again.
+invalidates its cached audio; changing the global table invalidates every
+audiobook segment's audio and marks it pending.
 
 ## Speed
 

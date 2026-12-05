@@ -63,6 +63,8 @@ async fn synthesize(
     // engine. One multipart field per entry; the displayed/history text is
     // unchanged.
     let mut pronunciations: Vec<laverock_core::pronounce::Replacement> = Vec::new();
+    // Opt out of the settings page's global table for this request.
+    let mut ignore_global_pronounce = false;
 
     while let Some(field) = multipart
         .next_field()
@@ -165,6 +167,12 @@ async fn synthesize(
                     pronunciations.push(entry);
                 }
             }
+            Some("ignore_global_pronounce") => {
+                let raw = field.text().await.map_err(|e| {
+                    ApiError::bad_request(format!("bad ignore_global_pronounce field: {e}"))
+                })?;
+                ignore_global_pronounce = matches!(raw.trim(), "1" | "true" | "yes" | "on");
+            }
             Some(other) => {
                 // Anything else is a candidate engine parameter; validated
                 // against the engine's declared parameter list below.
@@ -183,6 +191,11 @@ async fn synthesize(
         .filter(|t| !t.is_empty())
         .ok_or_else(|| ApiError::bad_request("missing required field: text"))?;
     laverock_core::pronounce::sanitize(&mut pronunciations);
+    // The settings page's global table applies first; this request's entries
+    // win on the same `from`, and the checkbox can skip the global table.
+    let global = state.settings.get().pronunciation_list();
+    let pronunciations =
+        laverock_core::pronounce::combine(&global, &pronunciations, !ignore_global_pronounce);
     // The engine speaks the overridden text; history and the result card
     // keep the original the user typed, with inline pinyin annotations
     // stripped back to plain characters.
@@ -290,7 +303,7 @@ async fn synthesize(
     let segment_cache: Option<Arc<dyn SegmentCache>> = if task == TaskKind::Tts && samples == 1 {
         let key = request_key(
             &engine_id,
-            &text,
+            &spoken_text,
             prompt_text.as_deref(),
             &prompt_samples,
             prompt_sr,

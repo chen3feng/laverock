@@ -44,7 +44,11 @@
       <div class="card">
         <label for="pronounce" data-i18n="pronounce.label">发音替换（可选，仅本次合成）</label>
         <textarea id="pronounce" rows="2" data-i18n-ph="pronounce.ph" placeholder="都城 => dū chéng 或 都{dū}城"></textarea>
-        <div class="hint" data-i18n="pronounce.hint">每行一条「原文 => 替换」，右侧可写同音字或带声调拼音（「都城 => dū chéng」「都城 => du1 cheng2」）；正文里也可内联写「都{dū}城」。只影响送入引擎的文本，界面和历史仍显示原文。</div>
+        <div class="hint" data-i18n="pronounce.hint">每行一条「原文 => 替换」，右侧可写同音字或带声调拼音（「都城 => dū chéng」「都城 => du1 cheng2」）；正文里也可内联写「都{dū}城」。以 # 开头的行是注释。设置页的全局表会先应用，这里相同的「原文」会覆盖它。只影响送入引擎的文本，界面和历史仍显示原文。</div>
+        <label class="switch" style="margin-top:10px">
+          <input type="checkbox" id="ignoreGlobalPronounce" />
+          <span data-i18n="pronounce.ignore_global">忽略全局替换表（仅本次）</span>
+        </label>
       </div>
 
       <!-- Controls are generated from the engine's manifest parameters.
