@@ -2605,7 +2605,6 @@ addI18n({
     "ui.text": "、",
     "ui.please_enter_text_to_synthesize": "请输入要合成的文字",
     "ui.please_select_an_engine": "请选择引擎",
-    "ui.first_load_takes_20_90": "首次加载约 20–90 秒",
     "ui.first_load_takes_30_90": "首次加载约 30–90 秒",
     "ui.first_load_takes_a_few": "首次加载需数秒",
     "ui.first_load_takes_a_few_2": "首次加载模型需几秒",
@@ -2740,7 +2739,6 @@ addI18n({
     "ui.text": ", ",
     "ui.please_enter_text_to_synthesize": "Please enter text to synthesize",
     "ui.please_select_an_engine": "Please select an engine",
-    "ui.first_load_takes_20_90": "first load takes ~20\u201390 s",
     "ui.first_load_takes_30_90": "first load takes ~30\u201390 s",
     "ui.first_load_takes_a_few": "first load takes a few seconds",
     "ui.first_load_takes_a_few_2": "first load takes a few seconds",
@@ -5687,9 +5685,7 @@ $('go').onclick = async () => {
   // (model load vs. synthesis) with an elapsed timer rather than a fake
   // percentage. Engine load dominates the first request for each engine.
   const kind = engine ? engine.kind : '';
-  const loadNote = kind === 'qwen3tts'
-    ? (t("ui.first_load_takes_20_90"))
-    : kind === 'longcat' ? (t("ui.first_load_takes_30_90"))
+  const loadNote = kind === 'longcat' ? (t("ui.first_load_takes_30_90"))
     : kind === 'voxcpm2' ? (t("ui.first_load_takes_a_few"))
     : (t("ui.first_load_takes_a_few_2"));
   const labelEl = $('synthProgressLabel');

@@ -11,7 +11,6 @@ use crate::{
     longcat::LongCatEngine,
     ming3tts::Ming3TtsEngine,
     mosstts::MossTtsEngine,
-    qwen3tts::Qwen3TtsEngine,
     zipvoice::ZipVoiceEngine,
     Audio, CoreError, EngineKind, Localized, Manifest, ParamSpec, Result,
 };
@@ -24,8 +23,8 @@ use std::{
 };
 
 /// Progress reported by an engine while it works. Long engines (the
-/// Python Qwen3-TTS runner) emit stages and codec-step counts so a UI can
-/// show something more informative than a spinner.
+/// Python runners, audio.cpp chunking) emit stages and step counts so a
+/// UI can show something more informative than a spinner.
 #[derive(Debug, Clone)]
 pub enum ProgressEvent {
     /// Human-readable phase, e.g. "model loaded; generating".
@@ -332,7 +331,9 @@ impl EngineManager {
             EngineKind::VoxCpm2 => {
                 Arc::new(AudioCppEngine::build(&dir, &manifest, Family::VoxCpm2)?)
             }
-            EngineKind::Qwen3Tts => Arc::new(Qwen3TtsEngine::build(&dir, &manifest)?),
+            EngineKind::Qwen3Tts => {
+                Arc::new(AudioCppEngine::build(&dir, &manifest, Family::Qwen3Tts)?)
+            }
             EngineKind::LongCat => Arc::new(LongCatEngine::build(&dir, &manifest)?),
             EngineKind::Dots => Arc::new(AudioCppEngine::build(&dir, &manifest, Family::Dots)?),
             EngineKind::CosyVoice => {

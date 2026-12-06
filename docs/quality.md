@@ -58,9 +58,6 @@ DNSMOS.
 | ming3tts-ip | – | 0.002 | 0.000 | 0.005 | – | 0.835 | 0.59 | 3.22 | 3.51 | 0.28 | 11.3 | 7.8 |
 | ming3tts-multilingual | yes | 0.002 | 0.000 | 0.000 | 0.85 | 0.910 | 0.89 | 3.17 | 3.44 | 0.28 | 4.2 | 8.2 |
 | mosstts | yes | 0.002 | 0.000 | 0.000 | 0.77 | 1.000 | 0.91 | 3.19 | 3.49 | 0.32 | 5.4 | 8.6 |
-| qwen3tts | yes | 0.002 | 0.000 | 0.000 | 0.76 | 0.776 | 0.81 | 3.13 | 3.43 | 0.31 | 8.6 | 7.7 |
-| qwen3tts-custom | – | 0.002 | 0.000 | 0.000 | – | 0.860 | 0.79 | 3.24 | 3.48 | 0.39 | 20.2 | 7.7 |
-| qwen3tts-design | – | 0.002 | 0.000 | 0.000 | – | 0.778 | 0.78 | 3.28 | 3.52 | 0.32 | 7.7 | 8.8 |
 | sherpa-onnx-zipvoice-distill-int8-zh-en-emilia | yes | 0.002 | 0.459 | 0.007 | 0.80 | 0.842 | 0.90 | 3.01 | 3.34 | 0.21 | 4.7 | 7.5 |
 | voxcpm2 | yes | 0.002 | 0.000 | 0.000 | 0.76 | 1.000 | 0.90 | 3.11 | 3.39 | 0.33 | 4.3 | 8.7 |
 
@@ -78,17 +75,14 @@ DNSMOS.
 | ming3tts-ip | 0.000 | 0.312 | 0.091 | 0.000 | 0.000 | 0.000 |
 | ming3tts-multilingual | 0.000 | 0.062 | 0.121 | 0.000 | 0.000 | 0.062 |
 | mosstts | 0.000 | 0.062 | 0.000 | 0.000 | 0.133 | 0.083 |
-| qwen3tts | 0.000 | 0.000 | 0.000 | 0.000 | 0.067 | 0.000 |
-| qwen3tts-custom | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 |
-| qwen3tts-design | 0.000 | 0.000 | 0.000 | 0.029 | 0.000 | 0.000 |
 | sherpa-onnx-zipvoice-distill-int8-zh-en-emilia | 0.000 | 0.062 | 2.364 | 0.235 | 0.700 | 0.500 |
 | voxcpm2 | 0.000 | 0.062 | 0.000 | 0.000 | 0.000 | 0.000 |
 
 ### What stands out
 
-- **qwen3tts (all three variants) and voxcpm2 are the only engines that come
-  through every hard case clean** — no heteronym, number or acronym errors, at
-  most one split word ("sea shells") or one character on the tongue twister.
+- **voxcpm2 is the only engine that comes through every hard case clean** — no
+  heteronym, number or acronym errors, at most one split word ("sea shells") or
+  one character on the tongue twister.
 - **chatterbox holds the voice worst.** It clones at 0.82, but its worst 3 s
   window in a paragraph drops to 0.07 — the voice changes mid-paragraph — and
   it garbles numbers (0.364, "三千八百点五" → "三间先险负五").
@@ -104,8 +98,7 @@ DNSMOS.
 - **cosyvoice has the best clone similarity (0.88)** and is steady, but its
   English is weak: the sea-shells line becomes "she sells seeaws by the seas".
   longcat clones second best (0.86) with the worst English accuracy (0.135).
-- **Two pacing outliers:** qwen3tts-custom spans 20 semitones of pitch
-  (expressive or unstable depending on the line), longcat only 3.9 (flat);
+- **Pacing outliers:** longcat spans only 3.9 semitones of pitch (flat), and
   ming3tts-ip drifts to 0.59 across the paragraph — apart from chatterbox, the
   only engine below 0.7.
 

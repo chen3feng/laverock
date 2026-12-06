@@ -37,7 +37,7 @@ case "${STABLE_AUDIO_VARIANT:-music}" in
 esac
 lv_init "$DIR"
 
-AC_VERSION="${STABLE_AUDIO_VERSION:-v0.9.4}"
+AC_VERSION="${STABLE_AUDIO_VERSION:-v0.9.7}"
 case "${STABLE_AUDIO_QUANT:-q8_0}" in
   f16) FLAVOR="f16" ;;
   q8|q8_0|*) FLAVOR="q8_0" ;;

@@ -19,7 +19,7 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/laverock-lib.sh"
 lv_init yue2
 
-AC_VERSION="${YUE2_VERSION:-v0.9.4}"
+AC_VERSION="${YUE2_VERSION:-v0.9.7}"
 case "${YUE2_QUANT:-q8_0}" in
   q4|q4_0)
     QUANT="q4_0"

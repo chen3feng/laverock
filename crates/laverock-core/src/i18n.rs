@@ -353,8 +353,6 @@ messages! {
         { en: "Downloading {name}", zh: "下载 {name}" },
     StageResume = "stage_resume"
         { en: "Incomplete download; resuming (attempt {attempt})", zh: "下载不完整，正在续传（第 {attempt} 次）" },
-    StageQwenDeps = "stage_qwen_deps"
-        { en: "Installing qwen-tts dependencies (~2 GB the first time)", zh: "安装 qwen-tts 依赖（约 2 GB，首次较慢）" },
     StageInstallPipDeps = "stage_install_pip_deps"
         { en: "Installing Python dependencies (torch 2.6 + transformers, ~2 GB the first time)", zh: "安装 Python 依赖（torch 2.6 + transformers，首次约 2 GB）" },
     StageFetchRuntime = "stage_fetch_runtime"

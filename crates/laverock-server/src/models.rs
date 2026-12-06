@@ -357,7 +357,7 @@ impl ModelService {
                 loaded: engine.loaded,
                 resident: engine.resident,
                 memory_bytes,
-                problem: None,
+                problem: manifest_problem(&dir.join("engine.json"), lang),
                 engine_id: Some(engine.id.clone()),
                 job: None,
             });

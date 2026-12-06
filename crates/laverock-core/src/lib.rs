@@ -20,7 +20,6 @@ mod modelspec;
 mod mosstts;
 mod onnx;
 pub mod pronounce;
-mod qwen3tts;
 pub mod segment;
 mod task;
 mod transcribe;

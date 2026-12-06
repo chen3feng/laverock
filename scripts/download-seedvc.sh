@@ -15,7 +15,7 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/laverock-lib.sh"
 lv_init seed-vc
 
-AC_VERSION="${SEEDVC_VERSION:-v0.9.4}"
+AC_VERSION="${SEEDVC_VERSION:-v0.9.7}"
 case "${SEEDVC_QUANT:-q8_0}" in
   f16)  FLAVOR="f16";   SIZE="~3.6 GB"; NAME="Seed-VC (F16)" ;;
   orig) FLAVOR="orig";  SIZE="~7.0 GB"; NAME="Seed-VC (original dtype)" ;;

@@ -921,14 +921,13 @@ fi
 fi
 
 if want qwen3tts; then
-if case "$engines_json" in *'"id":"qwen3tts"'*) true ;; *) false ;; esac; then
-  echo "qwen3tts"
-  code=$(curl -s -o "$OUT/qwen.wav" -w '%{http_code}' -X POST \
-    "$BASE/api/engines/qwen3tts/synthesize" \
-    -F "$(field text '你好，我是 Qwen3-TTS，通过 laverock 调用。')" \
-    -F "prompt=@$DIR/test_wavs/leijun-1.wav")
+if case "$engines_json" in *'"id":"qwen3tts-audiocpp-custom"'*) true ;; *) false ;; esac; then
+  echo "qwen3tts (audio.cpp)"
+  code=$(curl -s -o "$OUT/qwen.wav" -w '%{http_code}' --max-time 600 -X POST \
+    "$BASE/api/engines/qwen3tts-audiocpp-custom/synthesize" \
+    -F "$(field text '你好，我是 Qwen3-TTS，通过 laverock 调用。')")
   [ "$code" = "200" ] && head -c 4 "$OUT/qwen.wav" | grep -q RIFF \
-    && ok "qwen3tts clone" || bad "qwen3tts (HTTP $code)"
+    && ok "qwen3tts custom voice" || bad "qwen3tts (HTTP $code)"
 else
   echo "  skip qwen3tts (not installed)"
 fi

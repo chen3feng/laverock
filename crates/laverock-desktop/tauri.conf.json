@@ -27,7 +27,6 @@
       "../../scripts/download-stt-qwen3.sh": "scripts/download-stt-qwen3.sh",
       "../../scripts/download-voxcpm2.sh": "scripts/download-voxcpm2.sh",
       "../../scripts/download-qwen3tts.sh": "scripts/download-qwen3tts.sh",
-      "../../scripts/qwen3tts_runner.py": "scripts/qwen3tts_runner.py",
       "../../scripts/download-longcat.sh": "scripts/download-longcat.sh",
       "../../scripts/download-dots.sh": "scripts/download-dots.sh",
       "../../scripts/download-cosyvoice.sh": "scripts/download-cosyvoice.sh",

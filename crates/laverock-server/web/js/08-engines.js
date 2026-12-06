@@ -350,9 +350,7 @@ $('go').onclick = async () => {
   // (model load vs. synthesis) with an elapsed timer rather than a fake
   // percentage. Engine load dominates the first request for each engine.
   const kind = engine ? engine.kind : '';
-  const loadNote = kind === 'qwen3tts'
-    ? (t("ui.first_load_takes_20_90"))
-    : kind === 'longcat' ? (t("ui.first_load_takes_30_90"))
+  const loadNote = kind === 'longcat' ? (t("ui.first_load_takes_30_90"))
     : kind === 'voxcpm2' ? (t("ui.first_load_takes_a_few"))
     : (t("ui.first_load_takes_a_few_2"));
   const labelEl = $('synthProgressLabel');
