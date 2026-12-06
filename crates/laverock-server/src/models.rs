@@ -171,6 +171,10 @@ pub struct ModelView {
     /// runner layout, unparsable manifest): the UI offers a reinstall.
     pub problem: Option<String>,
     pub engine_id: Option<String>,
+    /// True for directories discovered on disk that have no catalog row
+    /// (manual installs, or a model from a retired runner). Their card
+    /// offers Delete instead of a catalog reinstall.
+    pub manual: bool,
     pub job: Option<JobView>,
 }
 
@@ -316,6 +320,7 @@ impl ModelService {
                 memory_bytes: info.and_then(memory),
                 problem,
                 engine_id,
+                manual: false,
                 job: jobs.get(&entry.id).map(|job| JobView::localized(job, lang)),
             });
         }
@@ -357,8 +362,9 @@ impl ModelService {
                 loaded: engine.loaded,
                 resident: engine.resident,
                 memory_bytes,
-                problem: None,
+                problem: manifest_problem(&dir.join("engine.json"), lang),
                 engine_id: Some(engine.id.clone()),
+                manual: true,
                 job: None,
             });
         }
@@ -408,6 +414,17 @@ impl ModelService {
             ));
         }
 
+        let scripts = self
+            .scripts_dir
+            .as_ref()
+            .ok_or_else(|| CoreError::UserError(i18n::Message::new(Key::ScriptsDirMissing)))?;
+        let script = scripts.join(&entry.script);
+        if !script.is_file() {
+            return Err(CoreError::UserError(
+                i18n::Message::new(Key::ScriptMissing).arg("path", script.display()),
+            ));
+        }
+
         // A healthy install is left alone; a broken/outdated one (e.g. the
         // VoxCPM2 layout from the retired llama.cpp runner) may be
         // reinstalled in place — the script rewrites engine.json.
@@ -418,17 +435,6 @@ impl ModelService {
                     i18n::Message::new(Key::AlreadyInstalled).arg("model", &entry.name),
                 ));
             }
-        }
-
-        let scripts = self
-            .scripts_dir
-            .as_ref()
-            .ok_or_else(|| CoreError::UserError(i18n::Message::new(Key::ScriptsDirMissing)))?;
-        let script = scripts.join(&entry.script);
-        if !script.is_file() {
-            return Err(CoreError::UserError(
-                i18n::Message::new(Key::ScriptMissing).arg("path", script.display()),
-            ));
         }
 
         {

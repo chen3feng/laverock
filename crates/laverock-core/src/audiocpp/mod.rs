@@ -53,6 +53,7 @@ const MIN_CONVERT_SECS: f32 = 0.5;
 pub enum Family {
     Dots,
     CosyVoice,
+    Qwen3Tts,
     VoxCpm2,
     IndexTts2,
     /// Music generation (`--task gen`), ACE-Step 1.5.
@@ -74,6 +75,7 @@ impl Family {
         match self {
             Family::Dots => "dots_tts",
             Family::CosyVoice => "cosyvoice3",
+            Family::Qwen3Tts => "qwen3_tts",
             Family::VoxCpm2 => "voxcpm2",
             Family::IndexTts2 => "index_tts2",
             Family::AceStep => "ace_step",
@@ -96,6 +98,7 @@ impl Family {
         match self {
             Family::Dots => "dots.tts",
             Family::CosyVoice => "CosyVoice3",
+            Family::Qwen3Tts => "Qwen3-TTS",
             Family::VoxCpm2 => "VoxCPM2",
             Family::IndexTts2 => "IndexTTS-2",
             Family::AceStep => "ACE-Step",
@@ -113,6 +116,9 @@ pub struct AudioCppEngine {
     family: Family,
     /// The audio.cpp `--family` value; a generic install names its own.
     family_name: String,
+    /// Qwen3-TTS checkpoint mode (`clone`, `custom_voice`, `voice_design`);
+    /// empty for every other family.
+    mode: String,
     /// Request contract of a generic install (`kind: "audio_cpp"`).
     spec: Option<ModelSpec>,
     /// Request field that carries source audio, when the task consumes one.
@@ -268,6 +274,10 @@ impl AudioCppEngine {
                 .cosyvoice
                 .as_ref()
                 .map(|c| Section::speech(c, family)),
+            Family::Qwen3Tts => manifest
+                .qwen3tts
+                .as_ref()
+                .map(|c| Section::speech(&c.audio, family)),
             Family::VoxCpm2 => manifest
                 .voxcpm2
                 .as_ref()
@@ -296,13 +306,40 @@ impl AudioCppEngine {
             ))
         })?;
 
+        let mode = manifest
+            .qwen3tts
+            .as_ref()
+            .map(|q| q.mode.trim().to_string())
+            .unwrap_or_default();
+        if family == Family::Qwen3Tts
+            && !matches!(mode.as_str(), "clone" | "custom_voice" | "voice_design")
+        {
+            return Err(CoreError::Load(format!(
+                "{}: unknown qwen3tts mode '{}' (expected clone, custom_voice or voice_design)",
+                manifest.id, mode
+            )));
+        }
+
         // A manifest from an older runner (VoxCPM2 used llama.cpp-omni
         // with `base_lm`/`acoustic`) has no audio.cpp fields at all.
-        if cfg.binary.is_empty() && cfg.model.is_empty() {
+        // Qwen3-TTS used to run through a Python runner that wrote a
+        // `model` of "weights" but no binary, so an empty binary alone
+        // marks it as a legacy install.
+        let legacy_install = if family == Family::Qwen3Tts {
+            cfg.binary.is_empty()
+        } else {
+            cfg.binary.is_empty() && cfg.model.is_empty()
+        };
+        if legacy_install {
             return Err(CoreError::Load(match family {
                 Family::VoxCpm2 => format!(
                     "{}: 该安装来自旧的运行器，请重新运行 scripts/download-voxcpm2.sh \
                      （VoxCPM2 已改为 audio.cpp 运行时）",
+                    manifest.id
+                ),
+                Family::Qwen3Tts => format!(
+                    "{}: 该安装来自旧的 Python 运行器，请重新运行 scripts/download-qwen3tts.sh \
+                     （Qwen3-TTS 已改为 audio.cpp 运行时）",
                     manifest.id
                 ),
                 _ => format!(
@@ -354,11 +391,20 @@ impl AudioCppEngine {
             None => cfg.backend.clone(),
         };
 
+        // Qwen3-TTS has an explicit CUDA preset (packed projections, F16
+        // KV/conv weights, stateful streaming). Only ask for it when the
+        // resolved backend really is CUDA; the CPU/Metal paths reject it.
+        let mut session_options: Vec<(String, String)> = cfg.session_options.into_iter().collect();
+        if family == Family::Qwen3Tts && backend == "cuda" {
+            session_options.push(("qwen3_tts.perf_mode".into(), "cuda_perf".into()));
+        }
+
         Ok(Self {
             id: manifest.id.clone(),
             name: manifest.name.clone(),
             family,
             family_name: cfg.family_name,
+            mode,
             spec: cfg.spec,
             input_field: cfg.input_field,
             voice_ref: cfg.voice_ref,
@@ -371,7 +417,7 @@ impl AudioCppEngine {
             reference_duration: cfg.reference_duration,
             task: cfg.task,
             load_options: cfg.load_options.into_iter().collect(),
-            session_options: cfg.session_options.into_iter().collect(),
+            session_options,
             env: cfg.env.into_iter().collect(),
             run_lock: Mutex::new(()),
             server_bin,
@@ -472,7 +518,12 @@ impl SpeechEngine for AudioCppEngine {
         let is_music = self.family.is_music();
         // Music never clones a voice; a stray `samples` upload must not turn
         // into a `--voice-ref` the music family does not understand.
-        let has_prompt = !is_music && !req.prompt_samples.is_empty();
+        // Only Qwen3-TTS's clone checkpoint consumes a reference clip;
+        // CustomVoice/VoiceDesign ignore one, so a stray upload must not
+        // become a `--voice-ref` those sessions do not expect.
+        let has_prompt = !is_music
+            && !req.prompt_samples.is_empty()
+            && (self.family != Family::Qwen3Tts || self.mode == "clone");
         if !has_prompt
             && matches!(
                 self.family,
@@ -824,6 +875,7 @@ impl AudioCppEngine {
     fn validate(&self, req: &SynthRequest) -> Result<()> {
         match self.family {
             Family::CosyVoice => self.cosyvoice_validate(req),
+            Family::Qwen3Tts => self.qwen3tts_validate(req),
             _ => Ok(()),
         }
     }
@@ -834,6 +886,7 @@ impl AudioCppEngine {
             Family::Dots => self.dots_task(req),
             Family::VoxCpm2 => self.voxcpm2_task(req),
             Family::CosyVoice => self.cosyvoice_task(req),
+            Family::Qwen3Tts => self.qwen3tts_task(req),
             Family::IndexTts2 => self.indextts2_task(req),
             Family::AceStep | Family::StableAudio | Family::MiniMaxMusic3 | Family::Yue2 => {
                 self.ace_step_task(req)
@@ -847,6 +900,7 @@ impl AudioCppEngine {
             Family::Dots => self.dots_options(req, cmd),
             Family::VoxCpm2 => self.voxcpm2_options(req, cmd),
             Family::CosyVoice => self.cosyvoice_options(req, cmd),
+            Family::Qwen3Tts => self.qwen3tts_options(req, cmd),
             Family::IndexTts2 => self.indextts2_options(req, cmd),
             Family::AceStep => self.ace_step_options(req, cmd),
             Family::StableAudio => self.stable_audio_options(req, cmd),
@@ -1198,6 +1252,7 @@ impl AudioCppEngine {
             Family::Dots => self.dots_server_tasks(),
             Family::VoxCpm2 => self.voxcpm2_server_tasks(),
             Family::CosyVoice => self.cosyvoice_server_tasks(),
+            Family::Qwen3Tts => self.qwen3tts_server_tasks(),
             Family::IndexTts2 => self.indextts2_server_tasks(),
             Family::AceStep | Family::StableAudio | Family::MiniMaxMusic3 | Family::Yue2 => {
                 self.ace_step_server_tasks()
@@ -1276,6 +1331,7 @@ impl AudioCppEngine {
             Family::Dots => self.dots_resident(req)?,
             Family::VoxCpm2 => self.voxcpm2_resident(req)?,
             Family::CosyVoice => self.cosyvoice_resident(req)?,
+            Family::Qwen3Tts => self.qwen3tts_resident(req)?,
             Family::IndexTts2 => self.indextts2_resident(req)?,
             Family::AceStep => self.ace_step_resident(req)?,
             Family::StableAudio => self.stable_audio_resident(req)?,

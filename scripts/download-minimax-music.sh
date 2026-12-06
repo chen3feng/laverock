@@ -17,7 +17,7 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/laverock-lib.sh"
 lv_init minimax-music3
 
-AC_VERSION="${MINIMAX_MUSIC_VERSION:-v0.9.4}"
+AC_VERSION="${MINIMAX_MUSIC_VERSION:-v0.9.7}"
 case "${MINIMAX_MUSIC_QUANT:-q4_0}" in
   q8|q8_0)
     QUANT="q8_0"

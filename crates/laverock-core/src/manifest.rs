@@ -15,6 +15,7 @@ pub enum EngineKind {
     ZipVoice,
     #[serde(rename = "voxcpm2")]
     VoxCpm2,
+    /// Qwen3-TTS run by audio.cpp's `qwen3_tts` family (GGUF, no Python).
     #[serde(rename = "qwen3tts")]
     Qwen3Tts,
     #[serde(rename = "longcat")]
@@ -121,6 +122,7 @@ impl EngineKind {
             EngineKind::VoxCpm2
             | EngineKind::Dots
             | EngineKind::CosyVoice
+            | EngineKind::Qwen3Tts
             | EngineKind::IndexTts2
             | EngineKind::Music
             | EngineKind::AudioCpp => "audiocpp",
@@ -172,6 +174,7 @@ pub struct Manifest {
     pub zipvoice: Option<ZipVoiceManifest>,
     #[serde(default)]
     pub voxcpm2: Option<AudioCppManifest>,
+    /// Qwen3-TTS configuration when `kind == "qwen3tts"` (audio.cpp).
     #[serde(default)]
     pub qwen3tts: Option<Qwen3TtsManifest>,
     #[serde(default)]
@@ -307,11 +310,17 @@ impl Manifest {
                 .is_none()
                 .then(|| missing("zipvoice"))
                 .flatten(),
-            EngineKind::Qwen3Tts => self
-                .qwen3tts
-                .is_none()
-                .then(|| missing("qwen3tts"))
-                .flatten(),
+            EngineKind::Qwen3Tts => match &self.qwen3tts {
+                None => missing("qwen3tts"),
+                Some(c) if c.audio.binary.trim().is_empty() => Some(
+                    (
+                        "This install is from the retired Python runner. Delete it, then install a Qwen3-TTS (audio.cpp) entry from the model catalog.",
+                        "该安装来自已停用的 Python 运行器。请删除它，再从模型目录安装 Qwen3-TTS（audio.cpp）版本。",
+                    )
+                        .into(),
+                ),
+                Some(_) => None,
+            },
             EngineKind::LongCat => self.longcat.is_none().then(|| missing("longcat")).flatten(),
             EngineKind::Kokoro => self.kokoro.is_none().then(|| missing("kokoro")).flatten(),
             EngineKind::Ming3Tts => self
@@ -808,8 +817,170 @@ impl Manifest {
                         .into(),
                 },
             ],
-            // Non-diffusion autoregressive models expose no step control.
-            EngineKind::Qwen3Tts => Vec::new(),
+            // Qwen3-TTS on audio.cpp: preset speakers for CustomVoice, a
+            // free-form instruction for VoiceDesign, and a language hint
+            // for all three modes. Cloning uses the request's reference
+            // clip and ignores the speaker list.
+            EngineKind::Qwen3Tts => vec![
+                ParamSpec {
+                    name: "speaker".into(),
+                    label: ("Preset speaker", "预置音色").into(),
+                    kind: ParamKind::Choice,
+                    min: None,
+                    max: None,
+                    step: None,
+                    options: vec![
+                        ParamOption {
+                            label: ("Vivian", "Vivian").into(),
+                            value: "Vivian".into(),
+                        },
+                        ParamOption {
+                            label: ("Serena", "Serena").into(),
+                            value: "Serena".into(),
+                        },
+                        ParamOption {
+                            label: ("Uncle Fu", "Uncle Fu").into(),
+                            value: "Uncle_Fu".into(),
+                        },
+                        ParamOption {
+                            label: ("Dylan", "Dylan").into(),
+                            value: "Dylan".into(),
+                        },
+                        ParamOption {
+                            label: ("Eric", "Eric").into(),
+                            value: "Eric".into(),
+                        },
+                        ParamOption {
+                            label: ("Ryan", "Ryan").into(),
+                            value: "Ryan".into(),
+                        },
+                        ParamOption {
+                            label: ("Aiden", "Aiden").into(),
+                            value: "Aiden".into(),
+                        },
+                        ParamOption {
+                            label: ("Ono Anna", "Ono Anna").into(),
+                            value: "Ono_Anna".into(),
+                        },
+                        ParamOption {
+                            label: ("Sohee", "Sohee").into(),
+                            value: "Sohee".into(),
+                        },
+                    ],
+                    default: serde_json::json!("Ryan"),
+                    hint: (
+                        "Used by the CustomVoice checkpoint; cloning ignores it.",
+                        "仅 CustomVoice 权重使用；克隆模式会忽略",
+                    )
+                        .into(),
+                },
+                ParamSpec {
+                    name: "instruct".into(),
+                    label: (
+                        "Instruction (tone, style or voice description)",
+                        "指令（语气、风格或音色描述）",
+                    )
+                    .into(),
+                    kind: ParamKind::TextArea,
+                    min: None,
+                    max: None,
+                    step: None,
+                    options: Vec::new(),
+                    default: serde_json::json!(""),
+                    hint: (
+                        "Optional for CustomVoice, required by VoiceDesign. e.g. Read in a warm, slow tone.",
+                        "CustomVoice 可留空；VoiceDesign 必填。例如：用温暖、稍慢的语气朗读",
+                    )
+                        .into(),
+                },
+                ParamSpec {
+                    name: "language".into(),
+                    label: ("Text language", "文本语言").into(),
+                    kind: ParamKind::Choice,
+                    min: None,
+                    max: None,
+                    step: None,
+                    options: vec![
+                        ParamOption {
+                            label: ("Detect from text", "按文本自动判断").into(),
+                            value: "auto".into(),
+                        },
+                        ParamOption {
+                            label: ("Chinese 中文", "中文").into(),
+                            value: "zh".into(),
+                        },
+                        ParamOption {
+                            label: ("English 英语", "英语").into(),
+                            value: "en".into(),
+                        },
+                        ParamOption {
+                            label: ("Japanese 日语", "日语").into(),
+                            value: "ja".into(),
+                        },
+                        ParamOption {
+                            label: ("Korean 韩语", "韩语").into(),
+                            value: "ko".into(),
+                        },
+                        ParamOption {
+                            label: ("German 德语", "德语").into(),
+                            value: "de".into(),
+                        },
+                        ParamOption {
+                            label: ("French 法语", "法语").into(),
+                            value: "fr".into(),
+                        },
+                        ParamOption {
+                            label: ("Russian 俄语", "俄语").into(),
+                            value: "ru".into(),
+                        },
+                        ParamOption {
+                            label: ("Portuguese 葡萄牙语", "葡萄牙语").into(),
+                            value: "pt".into(),
+                        },
+                        ParamOption {
+                            label: ("Spanish 西班牙语", "西班牙语").into(),
+                            value: "es".into(),
+                        },
+                        ParamOption {
+                            label: ("Italian 意大利语", "意大利语").into(),
+                            value: "it".into(),
+                        },
+                    ],
+                    default: serde_json::json!("auto"),
+                    hint: (
+                        "A hint for the text front-end; automatic follows the script.",
+                        "给文本前端的提示；自动时按文字内容判断",
+                    )
+                        .into(),
+                },
+                ParamSpec::int_slider(
+                    "text_chunk_size",
+                    ("Chunk size (characters)", "分段长度（字）"),
+                    400,
+                    100,
+                    600,
+                    50,
+                    (
+                        "Lower keeps each autoregressive pass shorter; audio.cpp stitches the chunks.",
+                        "越小每次自回归越短；audio.cpp 会把各段拼起来",
+                    ),
+                ),
+                ParamSpec {
+                    name: "seed".into(),
+                    label: ("Random seed", "随机种子").into(),
+                    kind: ParamKind::Int,
+                    min: Some(serde_json::json!(0)),
+                    max: Some(serde_json::json!(2_147_483_647)),
+                    step: None,
+                    options: Vec::new(),
+                    default: serde_json::json!(42),
+                    hint: (
+                        "Same seed + text gives reproducible speech.",
+                        "相同种子 + 文本得到可复现的声音",
+                    )
+                        .into(),
+                },
+            ],
             // Every mode ships its own parameter lists via the manifest.
             EngineKind::Ming3Tts => Vec::new(),
             EngineKind::Chatterbox => Vec::new(),
@@ -1700,36 +1871,21 @@ fn default_threads() -> i32 {
     2
 }
 
-/// Qwen3-TTS runs through the official `qwen-tts` Python package in its
-/// own isolated environment; the core only invokes a small runner script.
+/// Qwen3-TTS run by audio.cpp's `qwen3_tts` family.
 ///
-/// `model` may be a Hugging Face repo id or a path relative to the model
-/// directory. `mode` selects the model family:
-///   - `clone`          Base model, needs a reference clip (transcript optional)
-///   - `custom_voice`   preset speakers + optional instruction
-///   - `voice_design`   a voice described in natural language
+/// Shares the speech fields of [`AudioCppManifest`]; `mode` selects the
+/// checkpoint's request shape (`clone`, `custom_voice` or `voice_design`)
+/// and therefore the audio.cpp task (`clon`, `tts` or `vdes`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Qwen3TtsManifest {
-    #[serde(default = "default_python")]
-    pub python: String,
-    pub script: String,
-    pub model: String,
+    #[serde(flatten)]
+    pub audio: AudioCppManifest,
     #[serde(default = "default_qwen_mode")]
     pub mode: String,
-    #[serde(default)]
-    pub speaker: Option<String>,
-    #[serde(default)]
-    pub language: Option<String>,
-    #[serde(default)]
-    pub instruct: Option<String>,
-    #[serde(default = "default_device")]
-    pub device: String,
-    #[serde(default = "default_dtype")]
-    pub dtype: String,
-    #[serde(default = "default_attn")]
-    pub attn: String,
-    #[serde(default)]
-    pub env: std::collections::BTreeMap<String, String>,
+}
+
+fn default_qwen_mode() -> String {
+    "custom_voice".to_string()
 }
 
 /// Ming-3.0-tts: an isolated Python runner around the single 0.5B dense
@@ -2071,17 +2227,11 @@ fn default_kokoro_threads() -> i32 {
 fn default_python() -> String {
     "python3".to_string()
 }
-fn default_qwen_mode() -> String {
-    "clone".to_string()
-}
 fn default_device() -> String {
     "auto".to_string()
 }
 fn default_dtype() -> String {
     "auto".to_string()
-}
-fn default_attn() -> String {
-    "sdpa".to_string()
 }
 
 #[cfg(test)]

@@ -510,110 +510,66 @@
     }
   },
   {
-    "id": "qwen3tts",
+    "id": "qwen3tts-audiocpp-custom",
     "task": "tts",
-    "dir": "qwen3tts",
-    "name": "Qwen3-TTS 0.6B",
+    "dir": "qwen3tts-audiocpp-custom",
+    "name": "Qwen3-TTS 1.7B CustomVoice (GGUF)",
     "description": {
-      "en": "The official qwen-tts package in an isolated Python venv. 10 languages, cloning from the voice alone.",
-      "zh": "官方 qwen-tts 包，跑在独立的 Python venv 中；10 种语言，仅凭声音即可克隆。"
+      "en": "Qwen3-TTS preset speakers on audio.cpp's native runtime: nine built-in voices with natural-language tone instructions, no Python environment.",
+      "zh": "Qwen3-TTS 预置音色，跑在 audio.cpp 原生运行时上：9 个内置音色，可用自然语言指令调整语气，无需 Python 环境。"
     },
-    "size": "~2–3 GB（含 venv）",
-    "languages": [
-      "zh",
-      "en",
-      "ja",
-      "ko",
-      "de",
-      "fr",
-      "ru",
-      "pt",
-      "es",
-      "it"
-    ],
-    "capabilities": [
-      "tts",
-      "clone"
-    ],
+    "size": "~2.8 GB（GGUF）+ 运行时",
+    "languages": ["zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"],
+    "capabilities": ["tts", "preset-voices", "instruct"],
     "script": "download-qwen3tts.sh",
     "env": {
-      "QWEN3TTS_VARIANT": "base"
+      "QWEN3TTS_MODE": "custom"
     },
     "note": {
-      "en": "Requires Python 3.10–3.12; the script creates the isolated environment automatically. Uses MPS automatically on Apple Silicon.",
-      "zh": "需要 Python 3.10–3.12；脚本会自动创建隔离环境。Apple Silicon 上自动使用 MPS。"
+      "en": "The 1.7B CustomVoice checkpoint. Shares the resident audio.cpp server with the other native engines, so the weights load once and stay warm.",
+      "zh": "1.7B CustomVoice 权重。与其他原生引擎共用常驻 audio.cpp 服务，模型只加载一次并保持热态。"
     }
   },
   {
-    "id": "qwen3tts-custom",
+    "id": "qwen3tts-audiocpp-design",
     "task": "tts",
-    "dir": "qwen3tts-custom",
-    "name": "Qwen3-TTS 0.6B (custom voice)",
+    "dir": "qwen3tts-audiocpp-design",
+    "name": "Qwen3-TTS 1.7B VoiceDesign (GGUF)",
     "description": {
-      "en": "Qwen3-TTS preset speakers: nine built-in voices (Chinese/English/Japanese/Korean) with no reference clip needed, plus natural-language tone instructions.",
-      "zh": "Qwen3-TTS 预置音色：9 个内置说话人（中英日韩），无需参考音频，并可用自然语言指令调整语气。"
+      "en": "Create a Qwen3-TTS voice from a natural-language description on audio.cpp's native runtime, with no Python environment.",
+      "zh": "在 audio.cpp 原生运行时上用自然语言描述创造 Qwen3-TTS 音色，无需 Python 环境。"
     },
-    "size": "~2–3 GB（含 venv）",
-    "languages": [
-      "zh",
-      "en",
-      "ja",
-      "ko",
-      "de",
-      "fr",
-      "ru",
-      "pt",
-      "es",
-      "it"
-    ],
-    "capabilities": [
-      "tts",
-      "preset-voices",
-      "instruct"
-    ],
+    "size": "~2.8 GB（GGUF）+ 运行时",
+    "languages": ["zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"],
+    "capabilities": ["tts", "voice-design", "instruct"],
     "script": "download-qwen3tts.sh",
     "env": {
-      "QWEN3TTS_VARIANT": "custom"
+      "QWEN3TTS_MODE": "design"
     },
     "note": {
-      "en": "Shares one Python environment with the clone variant; reinstalling only downloads weights. Requires Python 3.10–3.12.",
-      "zh": "与克隆版共用同一个 Python 环境，重复安装只下载模型权重。需要 Python 3.10–3.12。"
+      "en": "The 1.7B VoiceDesign checkpoint; a voice description is required to synthesize.",
+      "zh": "1.7B VoiceDesign 权重，合成时必须填写音色描述。"
     }
   },
   {
-    "id": "qwen3tts-design",
+    "id": "qwen3tts-audiocpp-base",
     "task": "tts",
-    "dir": "qwen3tts-design",
-    "name": "Qwen3-TTS 1.7B (voice design)",
+    "dir": "qwen3tts-audiocpp-base",
+    "name": "Qwen3-TTS 0.6B Base (GGUF)",
     "description": {
-      "en": "Create a voice from a natural-language description (voice design), e.g. \"a gentle young woman speaking slightly slowly\". No reference clip needed.",
-      "zh": "用自然语言描述来创造音色（声音设计），例如「一位温柔的年轻女性，语速稍慢」。无需参考音频。"
+      "en": "Qwen3-TTS zero-shot cloning from a reference clip on audio.cpp's native runtime, with no Python environment.",
+      "zh": "Qwen3-TTS 零样本克隆，凭参考音频复刻音色，跑在 audio.cpp 原生运行时上，无需 Python 环境。"
     },
-    "size": "~4–5 GB（含 venv）",
-    "languages": [
-      "zh",
-      "en",
-      "ja",
-      "ko",
-      "de",
-      "fr",
-      "ru",
-      "pt",
-      "es",
-      "it"
-    ],
-    "capabilities": [
-      "tts",
-      "voice-design",
-      "instruct"
-    ],
+    "size": "~2.0 GB（q8_0 权重）+ 运行时",
+    "languages": ["zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"],
+    "capabilities": ["tts", "clone"],
     "script": "download-qwen3tts.sh",
     "env": {
-      "QWEN3TTS_VARIANT": "design"
+      "QWEN3TTS_MODE": "clone"
     },
     "note": {
-      "en": "The 1.7B model; a voice description is required to synthesize. Requires Python 3.10–3.12.",
-      "zh": "1.7B 模型，合成时必须填写音色描述。需要 Python 3.10–3.12。"
+      "en": "The 0.6B Base checkpoint: 0.6B is the parameter count, the q8_0 weights are about 2 GB. Cloning from a 3–10 s reference, transcript optional. Smaller and faster than the 1.7B variants.",
+      "zh": "0.6B Base 权重：0.6B 指模型参数量，q8_0 权重文件约 2 GB。用 3–10 秒参考音频克隆，文字稿可选。比 1.7B 变体更小更快。"
     }
   },
   {

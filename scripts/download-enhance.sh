@@ -28,7 +28,7 @@ if [ "${ENHANCE_ONLY:-all}" != "denoise" ]; then
 
   # 3. The separator runs through audio.cpp's CLI, shared with the TTS
   #    engines. Install the runtime only if it is not there yet.
-  AC_VERSION="${AC_VERSION:-v0.9.4}"
+  AC_VERSION="${AC_VERSION:-v0.9.7}"
   lv_audiocpp_bin "$TOOLS" "$AC_VERSION" "$MODELS_DIR" > /dev/null
 fi
 

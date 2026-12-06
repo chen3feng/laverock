@@ -24,7 +24,7 @@ installs and CI use them directly:
 ./scripts/download-stt-firered-aed.sh  # FireRedASR2 AED STT, ~799 MB, most accurate
 ./scripts/download-stt-qwen3.sh    # Qwen3-ASR 0.6B STT, ~837 MB, punctuation + 30 languages
 ./scripts/download-voxcpm2.sh      # VoxCPM2, ~3.3 GB, 30 languages, GGUF
-./scripts/download-qwen3tts.sh     # Qwen3-TTS cloning, isolated venv + ~1.5 GB model
+./scripts/download-qwen3tts.sh     # Qwen3-TTS on audio.cpp, ~2.8 GB GGUF (shares the runtime)
 ./scripts/download-longcat.sh      # LongCat-AudioDiT 1B, isolated venv + 5.7 GB weights
 ./scripts/download-dots.sh         # dots.tts SOAR, 48 kHz, audio.cpp runtime + 3 GB GGUF
 ./scripts/download-cosyvoice.sh    # CosyVoice3 0.5B, 2.3 GB GGUF (shares the runtime)
@@ -45,8 +45,9 @@ YUE2_QUANT=q4_0 ./scripts/download-yue2.sh                     # ~2.9 GB music e
 MINIMAX_MUSIC_QUANT=q8_0 ./scripts/download-minimax-music.sh   # ~13.4 GB music export
 
 # Variants
-QWEN3TTS_VARIANT=custom ./scripts/download-qwen3tts.sh    # 9 preset speakers
-QWEN3TTS_VARIANT=design ./scripts/download-qwen3tts.sh    # 1.7B voice design
+QWEN3TTS_MODE=custom ./scripts/download-qwen3tts.sh    # 1.7B CustomVoice (default)
+QWEN3TTS_MODE=design ./scripts/download-qwen3tts.sh    # 1.7B voice design
+QWEN3TTS_MODE=clone ./scripts/download-qwen3tts.sh     # 0.6B Base cloning, ~2.0 GB
 MING3TTS_VARIANT=voice_design ./scripts/download-ming3tts.sh
 MING3TTS_VARIANT=multilingual ./scripts/download-ming3tts.sh
 MING3TTS_VARIANT=ip ./scripts/download-ming3tts.sh        # built-in Ming voices
@@ -83,9 +84,9 @@ endpoint call the model.
 | `longcat` | LongCat-AudioDiT 1B | clone | zh, en | ~7 GB incl. venv |
 | `dots` | dots.tts SOAR Q8_0 | clone | 24 languages | ~3.1 GB |
 | `cosyvoice` | CosyVoice3 0.5B Q8_0 | clone, instructions | 9 languages + Cantonese | ~2.3 GB |
-| `qwen3tts` | Qwen3-TTS 0.6B | clone | 10 languages | ~2–3 GB incl. venv |
-| `qwen3tts-custom` | Qwen3-TTS 0.6B custom voice | 9 preset speakers, instructions | 10 languages | ~2–3 GB |
-| `qwen3tts-design` | Qwen3-TTS 1.7B | voice design, instructions | 10 languages | ~4–5 GB |
+| `qwen3tts-audiocpp-custom` | Qwen3-TTS 1.7B CustomVoice Q8_0 | 9 preset speakers, instructions | 10 languages | ~2.8 GB |
+| `qwen3tts-audiocpp-design` | Qwen3-TTS 1.7B VoiceDesign Q8_0 | voice design, instructions | 10 languages | ~2.8 GB |
+| `qwen3tts-audiocpp-base` | Qwen3-TTS 0.6B Base Q8_0 | clone | 10 languages | ~2.0 GB |
 | `ming3tts` | Ming-3.0-tts 0.5B | clone | zh, en, de, es, fr, ko, ja | ~3 GB + venv |
 | `ming3tts-design` | Ming-3.0-tts 0.5B | voice design, instructions | same | shared |
 | `ming3tts-multilingual` | Ming-3.0-tts 0.5B | clone, multilingual | same | shared |
@@ -171,19 +172,23 @@ requests. Measured on an M4 Pro with the Q8_0 checkpoint: RTF 1.39 (see
 **Speed**), about 6.2 GB of memory once loaded.
 
 **CosyVoice3** — 0.5B streaming LLM TTS sharing the audio.cpp runtime with
-dots.tts, and the resident server with all four audio.cpp engines. Three
+dots.tts, and the resident server with all five audio.cpp engines. Three
 templates: zero-shot cloning (reference plus an accurate transcript, highest
 similarity), cross-lingual cloning (audio only, for when the transcript is
 unreliable) and instruction control ("用温和的语气，语速稍慢"). Top-K and
 flow-decoder steps are tunable per request. On an M4 Pro: RTF 0.30, about
 3.3 GB of memory once loaded.
 
-**Qwen3-TTS** — the official `qwen-tts` package in an isolated venv. Device
-selection is automatic: CUDA in bfloat16, Apple MPS in float32 (float16
-produces NaN in the codec), otherwise CPU. Three installs share one venv:
-the clone variant, `custom` (nine built-in speakers: Vivian/Ryan/Sohee…) and
-`design` (1.7B, builds a voice from a description). Per-request timings are in
-**Speed** above.
+**Qwen3-TTS** — a 12 Hz multi-codebook autoregressive model, run through
+audio.cpp's `qwen3_tts` family on the shared native runtime. Three installs:
+`custom` (1.7B CustomVoice, nine built-in speakers — Vivian/Ryan/Sohee… — plus
+optional tone instructions), `design` (1.7B VoiceDesign, builds a voice from
+a description) and `base` (0.6B Base, zero-shot cloning from a reference
+clip). No Python environment is involved, and the weights stay resident in
+the audio.cpp server between requests. On the RTX 3060 Ti desktop below a
+1.7B CustomVoice request measured RTF 0.25 (about 6 s of fixed cost on the
+first request) while peaking around 4.4 GB of memory. Per-request timings
+are in **Speed** above.
 
 **Ming-3.0-tts** — a 0.5B dense checkpoint that ranks first among open
 weights on the Artificial Analysis controlled-voice leaderboard. Cloning
@@ -433,9 +438,6 @@ Measured on a MacBook Pro: Apple M4 Pro (14-core CPU — 10 performance and
 | Ming 3.0 multilingual | 0.99 | 3.8 s | 13.6 s |
 | Ming 3.0 built-in voices | 0.99 | 3.7 s | 13.6 s |
 | Ming 3.0 cloning | 1.00 | 3.8 s | 13.8 s |
-| Qwen3-TTS 0.6B cloning | 1.00 | 4.3 s | 14.3 s |
-| Qwen3-TTS 0.6B custom voice | 1.00 | 3.9 s | 13.9 s |
-| Qwen3-TTS 1.7B design | 1.20 | 4.1 s | 16.1 s |
 | dots.tts SOAR | 1.39 | 0.0 s | 13.7 s |
 | IndexTTS-2 Q8_0 | 1.47 | 1.1 s | 15.8 s |
 | Chatterbox | 3.88 | 9.8 s | 48.6 s |
@@ -448,7 +450,7 @@ takes `fixed cost + RTF × audio duration`; the third column applies that to
 10 s of speech. Engines with a large fixed cost and a low RTF (LongCat,
 CosyVoice3) are good for long passages and wasteful for one-liners.
 
-The four audio.cpp engines (dots, CosyVoice3, VoxCPM2, IndexTTS-2) now share
+The five audio.cpp engines (Qwen3-TTS, dots, CosyVoice3, VoxCPM2, IndexTTS-2) now share
 a resident `audiocpp_server` process, started on first use: the model stays
 loaded and the table's fixed cost is the warm steady state. The first request
 after launching the app (or after 15 idle minutes, when the server releases
@@ -486,9 +488,7 @@ RAM, NVIDIA GeForce RTX 3060 Ti (8 GB), Windows 10 Pro 22H2.
 | Ming 3.0 multilingual | 4.25 | 18.7 s | 61.2 s |
 | Ming 3.0 voice design | 4.71 | 25.8 s | 73.0 s |
 | Ming 3.0 cloning | 5.15 | 24.6 s | 76.1 s |
-| Qwen3-TTS 0.6B cloning | 5.16 | 22.7 s | 74.3 s |
-| Qwen3-TTS 0.6B custom voice | 5.28 | 16.8 s | 69.6 s |
-| Qwen3-TTS 1.7B design | 5.64 | 16.7 s | 73.1 s |
+| Qwen3-TTS 1.7B CustomVoice (audio.cpp, CUDA) | 0.25 | 6.0 s | 8.5 s |
 | MOSS-TTS | — | — | — |
 
 The audio.cpp engines run on CUDA here and match or beat the M4 Pro — dots
@@ -496,9 +496,9 @@ The audio.cpp engines run on CUDA here and match or beat the M4 Pro — dots
 IndexTTS-2 0.60 against 1.47 — and their resident fixed cost stays at or
 under a second. The ONNX engines are 4–14× slower than on the M4 Pro because
 the CPU is a 2012-era quad-core without AVX2; ZipVoice's 6.8 s of fixed cost
-is mostly encoding the reference clip on that CPU. Qwen3-TTS and Ming pay
-4–5× more as well: their autoregressive loop is bound by single-thread CPU
-speed, not by the GPU.
+is mostly encoding the reference clip on that CPU. Ming pays 4–5× more as
+well: its autoregressive loop is bound by single-thread CPU speed, not by the
+GPU.
 
 LongCat reads 0.00 because every request takes about 40 s whatever the
 length — 5 s and 17.6 s of speech both finish in roughly 40 s — so the fit
@@ -551,12 +551,12 @@ with a negative slope.
 | Feature | Requirement |
 | --- | --- |
 | ONNX engines (ZipVoice, Kokoro, SenseVoice) | none beyond the app |
-| audio.cpp engines (dots, CosyVoice, VoxCPM2, IndexTTS-2, ACE-Step, Stable Audio, YuE2, MiniMax Music 3, Seed-VC) | prebuilt CLI and resident server are downloaded |
+| audio.cpp engines (Qwen3-TTS, dots, CosyVoice, VoxCPM2, IndexTTS-2, ACE-Step, Stable Audio, YuE2, MiniMax Music 3, Seed-VC) | prebuilt CLI and resident server are downloaded |
 | ACE-Step music | 12 GB+ VRAM recommended; 8 GB cards use CPU/offload |
 | Stable Audio 3 | Small builds run comfortably on 8 GB; Medium needs roughly twice the memory |
 | YuE2 3B / MiniMax Music 3 | 12 GB / 16 GB of physical memory; the Models page disables the install below that |
 | YuE2 3B / MiniMax Music 3 | 12 GB / 16 GB of physical memory; the Models page disables the install below that |
-| Python engines (Qwen3-TTS, LongCat, Ming, Chatterbox) | Python 3.10–3.12; the scripts create an isolated venv |
+| Python engines (LongCat, Ming, Chatterbox) | Python 3.10–3.12; the scripts create an isolated venv |
 | MOSS-TTS | macOS/Linux only (not offered on Windows); prebuilt runtime is downloaded; Python 3 for the one-time tokenizer conversion |
 | In-app installs on Windows | `bash` from Git for Windows |
 

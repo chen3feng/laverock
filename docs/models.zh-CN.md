@@ -21,7 +21,7 @@ Laverock 的安装包不含模型权重：包里是应用本身，模型按需�
 ./scripts/download-stt-firered-aed.sh  # FireRedASR2 AED 语音识别，约 799 MB，最准确
 ./scripts/download-stt-qwen3.sh    # Qwen3-ASR 0.6B 语音识别，约 837 MB，带标点、30 种语言
 ./scripts/download-voxcpm2.sh      # VoxCPM2，约 3.3 GB，30 种语言，GGUF
-./scripts/download-qwen3tts.sh     # Qwen3-TTS 克隆，隔离 venv + 约 1.5 GB 模型
+./scripts/download-qwen3tts.sh     # Qwen3-TTS 走 audio.cpp，约 2.8 GB GGUF（共用运行时）
 ./scripts/download-longcat.sh      # LongCat-AudioDiT 1B，隔离 venv + 5.7 GB 权重
 ./scripts/download-dots.sh         # dots.tts SOAR，48 kHz，audio.cpp 运行时 + 3 GB GGUF
 ./scripts/download-cosyvoice.sh    # CosyVoice3 0.5B，2.3 GB GGUF（共用运行时）
@@ -36,8 +36,9 @@ Laverock 的安装包不含模型权重：包里是应用本身，模型按需�
 ./scripts/download-seedvc.sh       # Seed-VC 变声，Q8_0 约 3.1 GB（共用运行时）
 
 # 变体
-QWEN3TTS_VARIANT=custom ./scripts/download-qwen3tts.sh    # 9 个预置音色
-QWEN3TTS_VARIANT=design ./scripts/download-qwen3tts.sh    # 1.7B 声音设计
+QWEN3TTS_MODE=custom ./scripts/download-qwen3tts.sh    # 1.7B 预置音色（默认）
+QWEN3TTS_MODE=design ./scripts/download-qwen3tts.sh    # 1.7B 声音设计
+QWEN3TTS_MODE=clone ./scripts/download-qwen3tts.sh     # 0.6B Base 克隆，约 2.0 GB
 MING3TTS_VARIANT=voice_design ./scripts/download-ming3tts.sh
 MING3TTS_VARIANT=multilingual ./scripts/download-ming3tts.sh
 MING3TTS_VARIANT=ip ./scripts/download-ming3tts.sh        # Ming 内置音色
@@ -75,9 +76,9 @@ SEEDVC_QUANT=f16 ./scripts/download-seedvc.sh             # 约 3.6 GB 变声导
 | `longcat` | LongCat-AudioDiT 1B | 克隆 | 中英 | 约 7 GB（含 venv） |
 | `dots` | dots.tts SOAR Q8_0 | 克隆 | 24 种语言 | 约 3.1 GB |
 | `cosyvoice` | CosyVoice3 0.5B Q8_0 | 克隆、指令控制 | 9 种语言 + 粤语 | 约 2.3 GB |
-| `qwen3tts` | Qwen3-TTS 0.6B | 克隆 | 10 种语言 | 约 2–3 GB（含 venv） |
-| `qwen3tts-custom` | Qwen3-TTS 0.6B 预置音色 | 9 个预置说话人、指令 | 10 种语言 | 约 2–3 GB |
-| `qwen3tts-design` | Qwen3-TTS 1.7B | 声音设计、指令 | 10 种语言 | 约 4–5 GB |
+| `qwen3tts-audiocpp-custom` | Qwen3-TTS 1.7B CustomVoice Q8_0 | 9 个预置说话人、指令 | 10 种语言 | 约 2.8 GB |
+| `qwen3tts-audiocpp-design` | Qwen3-TTS 1.7B VoiceDesign Q8_0 | 声音设计、指令 | 10 种语言 | 约 2.8 GB |
+| `qwen3tts-audiocpp-base` | Qwen3-TTS 0.6B Base Q8_0 | 克隆 | 10 种语言 | 约 2.0 GB |
 | `ming3tts` | Ming-3.0-tts 0.5B | 克隆 | 中英德西法韩日 | 约 3 GB + venv |
 | `ming3tts-design` | Ming-3.0-tts 0.5B | 声音设计、指令 | 同上 | 共用 |
 | `ming3tts-multilingual` | Ming-3.0-tts 0.5B | 克隆、多语种 | 同上 | 共用 |
@@ -154,10 +155,13 @@ audio.cpp 引擎一样跑在常驻服务里。三种模板：零样本克隆（�
 的语气，语速稍慢」）。Top-K 与流解码步数可逐次调整。M4 Pro 上 RTF 0.30，加载后
 内存约 3.3 GB。
 
-**Qwen3-TTS** —— 官方 `qwen-tts` 包运行在独立 venv 中。自动选择设备：CUDA 用
-bfloat16，Apple MPS 用 float32（codec 上 float16 会产生 NaN），其余走 CPU。
-三个安装共用同一 venv：克隆版、`custom`（九个内置说话人：Vivian/Ryan/Sohee 等）
-和 `design`（1.7B，按描述创造音色）。请求耗时见上文「速度」。
+**Qwen3-TTS** —— 12 Hz 多码本自回归模型，通过 audio.cpp 的 `qwen3_tts` 族跑在
+共用的原生运行时上。三个安装：`custom`（1.7B CustomVoice，九个内置说话人
+Vivian/Ryan/Sohee 等，可加语气指令）、`design`（1.7B VoiceDesign，按描述创造
+音色）和 `base`（0.6B Base，凭参考音频零样本克隆）。不需要 Python 环境，权重
+常驻在 audio.cpp 服务里，后续请求不再重新加载。下面那台 3060 Ti 台式机上，
+1.7B CustomVoice 实测 RTF 0.25（首次请求固定开销约 6 秒），显存峰值约 4.4 GB。
+请求耗时见上文「速度」。
 
 **Ming-3.0-tts** —— 0.5B 稠密模型，在 Artificial Analysis「受控音色克隆」排行榜
 中位列开源模型第一。仅凭参考音频即可克隆，给出文字稿可以提升一致度但不是必需。
@@ -347,9 +351,6 @@ GPU），48 GB 统一内存，macOS 27.0.1。
 | Ming 3.0 多语种 | 0.99 | 3.8 s | 13.6 s |
 | Ming 3.0 内置音色 | 0.99 | 3.7 s | 13.6 s |
 | Ming 3.0 克隆 | 1.00 | 3.8 s | 13.8 s |
-| Qwen3-TTS 0.6B 克隆 | 1.00 | 4.3 s | 14.3 s |
-| Qwen3-TTS 0.6B 预置音色 | 1.00 | 3.9 s | 13.9 s |
-| Qwen3-TTS 1.7B 声音设计 | 1.20 | 4.1 s | 16.1 s |
 | dots.tts SOAR | 1.39 | 0.0 s | 13.7 s |
 | IndexTTS-2 Q8_0 | 1.47 | 1.1 s | 15.8 s |
 | Chatterbox | 3.88 | 9.8 s | 48.6 s |
@@ -360,7 +361,7 @@ RTF 是生成耗时除以音频时长，小于 1 表示快于实时。固定开�
 就是按 10 秒语音算出来的结果。固定开销大而 RTF 低的引擎（LongCat、CosyVoice3）
 适合读长文，只说一句话则很浪费。
 
-四个 audio.cpp 引擎（dots、CosyVoice3、VoxCPM2、IndexTTS-2）现在共用一个常驻
+五个 audio.cpp 引擎（Qwen3-TTS、dots、CosyVoice3、VoxCPM2、IndexTTS-2）现在共用一个常驻
 的 `audiocpp_server` 进程，首次使用时启动、之后模型常驻，表中的固定开销是热态
 数据。应用刚启动后的第一个请求、以及闲置 15 分钟（服务会释放权重）之后的下一个
 请求，要额外付一次约 3–11 秒的加载时间。
@@ -392,17 +393,15 @@ RTX 3060 Ti（8 GB 显存），Windows 10 Pro 22H2。
 | Ming 3.0 多语种 | 4.25 | 18.7 s | 61.2 s |
 | Ming 3.0 声音设计 | 4.71 | 25.8 s | 73.0 s |
 | Ming 3.0 克隆 | 5.15 | 24.6 s | 76.1 s |
-| Qwen3-TTS 0.6B 克隆 | 5.16 | 22.7 s | 74.3 s |
-| Qwen3-TTS 0.6B 预置音色 | 5.28 | 16.8 s | 69.6 s |
-| Qwen3-TTS 1.7B 声音设计 | 5.64 | 16.7 s | 73.1 s |
+| Qwen3-TTS 1.7B CustomVoice（audio.cpp，CUDA） | 0.25 | 6.0 s | 8.5 s |
 | MOSS-TTS | — | — | — |
 
-四个 audio.cpp 引擎走 CUDA，速度与 M4 Pro 持平甚至更快——dots 0.62 对
-1.39，CosyVoice3 0.18 对 0.30，VoxCPM2 0.30 对 0.62，IndexTTS-2 0.60 对
-1.47——常驻后的固定开销都在 1 秒以内。ONNX 引擎比 M4 Pro 慢 4–14 倍，因为
-这颗 CPU 是 2012 年的四核、没有 AVX2；ZipVoice 6.8 秒的固定开销主要是用它
-编码参考音频。Qwen3-TTS 和 Ming 同样慢 4–5 倍：它们的自回归循环受单核 CPU
-速度限制，而不是 GPU。
+dots、CosyVoice3、VoxCPM2、IndexTTS-2 走 CUDA，速度与 M4 Pro 持平甚至更快——
+dots 0.62 对 1.39，CosyVoice3 0.18 对 0.30，VoxCPM2 0.30 对 0.62，IndexTTS-2
+0.60 对 1.47——常驻后的固定开销都在 1 秒以内。ONNX 引擎比 M4 Pro 慢 4–14 倍，
+因为这颗 CPU 是 2012 年的四核、没有 AVX2；ZipVoice 6.8 秒的固定开销主要是用它
+编码参考音频。Ming 同样慢 4–5 倍：它的自回归循环受单核 CPU 速度限制，而不是
+GPU。
 
 LongCat 显示 0.00 是因为无论文本多长，每次请求都要 40 秒左右——5 秒和 17.6
 秒的语音都在约 40 秒内完成——拟合只能看到每次请求的固定成本，即新起 Python
@@ -446,11 +445,11 @@ INT8 模型没有可加速的算子。上表 Kokoro 一行仍是 INT8 的数字�
 | 功能 | 要求 |
 | --- | --- |
 | ONNX 引擎（ZipVoice、Kokoro、SenseVoice） | 除应用外无额外要求 |
-| audio.cpp 引擎（dots、CosyVoice、VoxCPM2、IndexTTS-2、ACE-Step、Stable Audio、YuE2、MiniMax Music 3、Seed-VC） | 下载预编译 CLI 与常驻服务 |
+| audio.cpp 引擎（Qwen3-TTS、dots、CosyVoice、VoxCPM2、IndexTTS-2、ACE-Step、Stable Audio、YuE2、MiniMax Music 3、Seed-VC） | 下载预编译 CLI 与常驻服务 |
 | ACE-Step 音乐 | 建议 12 GB 以上显存；8 GB 显卡使用 CPU/offload |
 | Stable Audio 3 | 小模型在 8 GB 显存上即可运行；Medium 约需两倍内存 |
 | YuE2 3B / MiniMax Music 3 | 12 GB / 16 GB 物理内存；不足时「模型」页禁用安装 |
-| Python 引擎（Qwen3-TTS、LongCat、Ming、Chatterbox） | Python 3.10–3.12；脚本自动创建隔离 venv |
+| Python 引擎（LongCat、Ming、Chatterbox） | Python 3.10–3.12；脚本自动创建隔离 venv |
 | MOSS-TTS | 仅 macOS/Linux（Windows 上不提供）；下载预编译运行时；一次性转换分词器需要 Python 3 |
 | Windows 上应用内安装 | Git for Windows 提供的 `bash` |
 

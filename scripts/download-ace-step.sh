@@ -20,7 +20,7 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/laverock-lib.sh"
 lv_init ace-step
 
-AC_VERSION="${ACE_STEP_VERSION:-v0.9.4}"
+AC_VERSION="${ACE_STEP_VERSION:-v0.9.7}"
 case "${ACE_STEP_QUANT:-bf16}" in
   q8|q8_0)
     FLAVOR="q8_0"

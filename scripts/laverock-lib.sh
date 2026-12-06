@@ -218,13 +218,20 @@ lv_prepare_python_venv() {
   fi
 }
 
-# lv_unzip <archive> <dest_dir>: extract a zip, falling back to PowerShell
-# on Git-Bash for Windows (which ships without Info-ZIP unzip).
+# lv_unzip <archive> <dest_dir>: extract a zip, falling back to Python and
+# then PowerShell on Git-Bash for Windows (which ships without Info-ZIP
+# unzip). The PowerShell 7 Archive module fails with
+# "MethodCountCouldNotFindBest" on some Windows installs, so Python is
+# preferred and every branch reports failure to the caller.
 lv_unzip() {
   local zip="$1" dest="$2"
   mkdir -p "$dest"
   if command -v unzip >/dev/null 2>&1; then
     unzip -q "$zip" -d "$dest"
+  elif command -v python >/dev/null 2>&1; then
+    python -m zipfile -e "$zip" "$dest"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -m zipfile -e "$zip" "$dest"
   else
     powershell -NoProfile -Command \
       "Expand-Archive -LiteralPath '$(cygpath -w "$zip")' -DestinationPath '$(cygpath -w "$dest")' -Force"
@@ -284,7 +291,7 @@ lv_audiocpp_bin() {
   local srv="$dir/audiocpp_server" sexe="$dir/audiocpp_server.exe"
 
   # Engines pin the release that first shipped the family they need
-  # (ACE-Step needs v0.9.4), so a runtime from a different release must be
+  # (Qwen3-TTS needs v0.9.7), so a runtime from a different release must be
   # replaced rather than reused. Runtimes from before the marker existed
   # have no recorded version and are replaced once.
   local marker="$dir/.version"
@@ -347,11 +354,19 @@ lv_audiocpp_bin() {
   lv_stage_key stage_audiocpp "asset=${asset}"
   lv_download "$base/audio-$version-$asset$ext" "$tmp/runtime$ext" 0
   if [ "$ext" = ".zip" ]; then
-    lv_unzip "$tmp/runtime.zip" "$tmp/ex"
+    lv_unzip "$tmp/runtime.zip" "$tmp/ex" || { rm -rf "$tmp"; return 1; }
     # The CUDA build splits the exe and each backend into its own DLL; the
     # OS loads those from the exe's directory, so copy the whole tree rather
-    # than the single binary the portable CPU build yields.
-    cp -a "$tmp/ex/." "$dir/"
+    # than the single binary the portable CPU build yields. Archives have
+    # shipped both flat and inside a versioned folder, so locate the CLI.
+    local cli
+    cli="$(find "$tmp/ex" -maxdepth 3 \( -name audiocpp_cli -o -name audiocpp_cli.exe \) -type f 2>/dev/null | head -1)"
+    if [ -z "$cli" ]; then
+      echo "audio.cpp archive is incomplete (missing audiocpp_cli); rerun the installer" >&2
+      rm -rf "$tmp"
+      return 1
+    fi
+    cp -a "$(dirname "$cli")/." "$dir/"
     if [ "$ac_cuda" = 1 ]; then
       lv_stage_key stage_cuda_runtime "version=${cuda_ver}"
       lv_download "$base/audio-$version-cudart-windows-x64-cuda${cuda_ver}.zip" \
