@@ -10,6 +10,9 @@
 /.env
 *.tar.bz2
 
+# Runtime logs
+*.log
+
 # Build tooling (llama.cpp-omni checkout used by download-voxcpm2.sh)
 /.tools
 
