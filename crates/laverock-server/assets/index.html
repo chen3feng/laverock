@@ -585,7 +585,22 @@
 
     <!-- ================= 合成 ================= -->
     <section id="page-synthesize" class="page">
-      <div class="page-head"><h1 data-i18n="synth.title">合成</h1><p class="sub" data-i18n="synth.sub">选择引擎与声音，输入文字，在这台电脑上生成语音。</p></div>
+      <div class="page-head"><h1 data-i18n="synth.title">合成</h1><p class="sub" data-i18n="synth.sub">输入文字，选择引擎与声音，在这台电脑上生成语音。</p></div>
+
+      <div class="card">
+        <label for="text" data-i18n="text.label">要合成的文字</label>
+        <textarea id="text" data-i18n-ph="text.ph" placeholder="输入中文或 English 文本……"></textarea>
+      </div>
+
+      <div class="card">
+        <label for="pronounce" data-i18n="pronounce.label">发音替换（可选，仅本次合成）</label>
+        <textarea id="pronounce" rows="2" data-i18n-ph="pronounce.ph" placeholder="都城 => dū chéng 或 都{dū}城"></textarea>
+        <div class="hint" data-i18n="pronounce.hint">每行一条「原文 => 替换」，右侧可写同音字或带声调拼音（「都城 => dū chéng」「都城 => du1 cheng2」）；正文里也可内联写「都{dū}城」。以 # 开头的行是注释。设置页的全局表会先应用，这里相同的「原文」会覆盖它。只影响送入引擎的文本，界面和历史仍显示原文。</div>
+        <label class="switch" style="margin-top:10px">
+          <input type="checkbox" id="ignoreGlobalPronounce" />
+          <span data-i18n="pronounce.ignore_global">忽略全局替换表（仅本次）</span>
+        </label>
+      </div>
 
       <div class="card">
         <label for="engine" data-i18n="engine">引擎</label>
@@ -619,21 +634,6 @@
           </div>
           <div class="hint" id="savehint"></div>
         </div>
-      </div>
-
-      <div class="card">
-        <label for="text" data-i18n="text.label">要合成的文字</label>
-        <textarea id="text" data-i18n-ph="text.ph" placeholder="输入中文或 English 文本……"></textarea>
-      </div>
-
-      <div class="card">
-        <label for="pronounce" data-i18n="pronounce.label">发音替换（可选，仅本次合成）</label>
-        <textarea id="pronounce" rows="2" data-i18n-ph="pronounce.ph" placeholder="都城 => dū chéng 或 都{dū}城"></textarea>
-        <div class="hint" data-i18n="pronounce.hint">每行一条「原文 => 替换」，右侧可写同音字或带声调拼音（「都城 => dū chéng」「都城 => du1 cheng2」）；正文里也可内联写「都{dū}城」。以 # 开头的行是注释。设置页的全局表会先应用，这里相同的「原文」会覆盖它。只影响送入引擎的文本，界面和历史仍显示原文。</div>
-        <label class="switch" style="margin-top:10px">
-          <input type="checkbox" id="ignoreGlobalPronounce" />
-          <span data-i18n="pronounce.ignore_global">忽略全局替换表（仅本次）</span>
-        </label>
       </div>
 
       <!-- Controls are generated from the engine's manifest parameters.
@@ -1402,7 +1402,7 @@ addI18n({
 addI18n({
   zh: {
     'synth.title': '合成',
-    'synth.sub': '选择引擎与声音，输入文字，在这台电脑上生成语音。',
+    'synth.sub': '输入文字，选择引擎与声音，在这台电脑上生成语音。',
     'engine': '引擎', 'voice': '声音', 'preview': '试听', 'stop': '停止',
     'profilehint.default': '选择一个已保存的声音，或使用下方的临时录音。',
     'adhoc.title': '临时参考声音（3–10 秒干净人声）',
@@ -1428,7 +1428,7 @@ addI18n({
   },
   en: {
     'synth.title': 'Synthesize',
-    'synth.sub': 'Pick an engine and a voice, type text, and generate speech on this computer.',
+    'synth.sub': 'Type text, pick an engine and a voice, and generate speech on this computer.',
     'engine': 'Engine', 'voice': 'Voice', 'preview': 'Preview', 'stop': 'Stop',
     'profilehint.default': 'Pick a saved voice, or record a temporary one below.',
     'adhoc.title': 'Temporary reference voice (3–10 s of clean speech)',

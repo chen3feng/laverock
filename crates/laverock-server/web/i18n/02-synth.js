@@ -1,7 +1,7 @@
 addI18n({
   zh: {
     'synth.title': '合成',
-    'synth.sub': '选择引擎与声音，输入文字，在这台电脑上生成语音。',
+    'synth.sub': '输入文字，选择引擎与声音，在这台电脑上生成语音。',
     'engine': '引擎', 'voice': '声音', 'preview': '试听', 'stop': '停止',
     'profilehint.default': '选择一个已保存的声音，或使用下方的临时录音。',
     'adhoc.title': '临时参考声音（3–10 秒干净人声）',
@@ -27,7 +27,7 @@ addI18n({
   },
   en: {
     'synth.title': 'Synthesize',
-    'synth.sub': 'Pick an engine and a voice, type text, and generate speech on this computer.',
+    'synth.sub': 'Type text, pick an engine and a voice, and generate speech on this computer.',
     'engine': 'Engine', 'voice': 'Voice', 'preview': 'Preview', 'stop': 'Stop',
     'profilehint.default': 'Pick a saved voice, or record a temporary one below.',
     'adhoc.title': 'Temporary reference voice (3–10 s of clean speech)',
