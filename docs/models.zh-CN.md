@@ -38,7 +38,7 @@ Laverock 的安装包不含模型权重：包里是应用本身，模型按需�
 # 变体
 QWEN3TTS_MODE=custom ./scripts/download-qwen3tts.sh    # 1.7B 预置音色（默认）
 QWEN3TTS_MODE=design ./scripts/download-qwen3tts.sh    # 1.7B 声音设计
-QWEN3TTS_MODE=clone ./scripts/download-qwen3tts.sh     # 0.6B Base 克隆
+QWEN3TTS_MODE=clone ./scripts/download-qwen3tts.sh     # 0.6B Base 克隆，约 2.0 GB
 MING3TTS_VARIANT=voice_design ./scripts/download-ming3tts.sh
 MING3TTS_VARIANT=multilingual ./scripts/download-ming3tts.sh
 MING3TTS_VARIANT=ip ./scripts/download-ming3tts.sh        # Ming 内置音色
@@ -78,7 +78,7 @@ SEEDVC_QUANT=f16 ./scripts/download-seedvc.sh             # 约 3.6 GB 变声导
 | `cosyvoice` | CosyVoice3 0.5B Q8_0 | 克隆、指令控制 | 9 种语言 + 粤语 | 约 2.3 GB |
 | `qwen3tts-audiocpp-custom` | Qwen3-TTS 1.7B CustomVoice Q8_0 | 9 个预置说话人、指令 | 10 种语言 | 约 2.8 GB |
 | `qwen3tts-audiocpp-design` | Qwen3-TTS 1.7B VoiceDesign Q8_0 | 声音设计、指令 | 10 种语言 | 约 2.8 GB |
-| `qwen3tts-audiocpp-base` | Qwen3-TTS 0.6B Base Q8_0 | 克隆 | 10 种语言 | 约 1.7 GB |
+| `qwen3tts-audiocpp-base` | Qwen3-TTS 0.6B Base Q8_0 | 克隆 | 10 种语言 | 约 2.0 GB |
 | `ming3tts` | Ming-3.0-tts 0.5B | 克隆 | 中英德西法韩日 | 约 3 GB + venv |
 | `ming3tts-design` | Ming-3.0-tts 0.5B | 声音设计、指令 | 同上 | 共用 |
 | `ming3tts-multilingual` | Ming-3.0-tts 0.5B | 克隆、多语种 | 同上 | 共用 |

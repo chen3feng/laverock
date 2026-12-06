@@ -560,7 +560,7 @@
       "en": "Qwen3-TTS zero-shot cloning from a reference clip on audio.cpp's native runtime, with no Python environment.",
       "zh": "Qwen3-TTS 零样本克隆，凭参考音频复刻音色，跑在 audio.cpp 原生运行时上，无需 Python 环境。"
     },
-    "size": "~1.7 GB（GGUF）+ 运行时",
+    "size": "~2.0 GB（q8_0 权重）+ 运行时",
     "languages": ["zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"],
     "capabilities": ["tts", "clone"],
     "script": "download-qwen3tts.sh",
@@ -568,8 +568,8 @@
       "QWEN3TTS_MODE": "clone"
     },
     "note": {
-      "en": "The 0.6B Base checkpoint: cloning from a 3–10 s reference, transcript optional. Smaller and faster than the 1.7B variants.",
-      "zh": "0.6B Base 权重：用 3–10 秒参考音频克隆，文字稿可选。比 1.7B 变体更小更快。"
+      "en": "The 0.6B Base checkpoint: 0.6B is the parameter count, the q8_0 weights are about 2 GB. Cloning from a 3–10 s reference, transcript optional. Smaller and faster than the 1.7B variants.",
+      "zh": "0.6B Base 权重：0.6B 指模型参数量，q8_0 权重文件约 2 GB。用 3–10 秒参考音频克隆，文字稿可选。比 1.7B 变体更小更快。"
     }
   },
   {

@@ -12,8 +12,9 @@
 #   QWEN3TTS_PACKAGE=<repo path>        override the GGUF path
 #   QWEN3TTS_AC_VERSION=...             pin another audio.cpp release
 #
-# Disk: Q8_0 CustomVoice 2.8 GB (the runtime is shared with the other
-# audio.cpp engines and downloaded once, ~1.1 GB with the CUDA bundle).
+# Disk: Q8_0 CustomVoice/VoiceDesign 2.8 GB, 0.6B Base 2.0 GB (the runtime
+# is shared with the other audio.cpp engines and downloaded once, ~1.1 GB
+# with the CUDA bundle).
 set -euo pipefail
 
 # shellcheck source=laverock-lib.sh
@@ -45,7 +46,7 @@ case "$MODE" in
     TITLE="Qwen3-TTS 0.6B Base"
     CAPS='"tts", "clone"'
     DEFAULT_PACKAGE="Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base"
-    SIZE_NOTE="~1.7 GB"
+    SIZE_NOTE="~2.0 GB"
     ;;
   *)
     echo "unknown QWEN3TTS_MODE '$MODE' (expected custom, design or clone)" >&2
@@ -54,7 +55,11 @@ case "$MODE" in
 esac
 
 case "$PRECISION" in
-  bf16) SUFFIX="bf16"; SIZE_NOTE="~4.2 GB" ;;
+  bf16)
+    SUFFIX="bf16"
+    # The 0.6B Base checkpoint is less than half the size of the 1.7B ones.
+    if [ "$MODE" = "clone" ]; then SIZE_NOTE="~2.5 GB"; else SIZE_NOTE="~4.2 GB"; fi
+    ;;
   *)    SUFFIX="q8_0"; PRECISION="q8_0" ;;
 esac
 

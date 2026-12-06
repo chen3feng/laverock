@@ -236,6 +236,14 @@ function modelCard(model, installed, readonly) {
     return el;
   }
 
+  // A directory without a catalog row (manual install, or a model from a
+  // retired runner) has nothing to reinstall: its catalog entry is gone.
+  // Offer Delete; the problem text points at the replacement.
+  if (model.manual) {
+    actions.appendChild(deleteButton(model));
+    return el;
+  }
+
   const scriptsReady = !!(modelsData && modelsData.scripts_dir);
   const btn = document.createElement('button');
   btn.type = 'button';

@@ -47,7 +47,7 @@ MINIMAX_MUSIC_QUANT=q8_0 ./scripts/download-minimax-music.sh   # ~13.4 GB music 
 # Variants
 QWEN3TTS_MODE=custom ./scripts/download-qwen3tts.sh    # 1.7B CustomVoice (default)
 QWEN3TTS_MODE=design ./scripts/download-qwen3tts.sh    # 1.7B voice design
-QWEN3TTS_MODE=clone ./scripts/download-qwen3tts.sh     # 0.6B Base cloning
+QWEN3TTS_MODE=clone ./scripts/download-qwen3tts.sh     # 0.6B Base cloning, ~2.0 GB
 MING3TTS_VARIANT=voice_design ./scripts/download-ming3tts.sh
 MING3TTS_VARIANT=multilingual ./scripts/download-ming3tts.sh
 MING3TTS_VARIANT=ip ./scripts/download-ming3tts.sh        # built-in Ming voices
@@ -86,7 +86,7 @@ endpoint call the model.
 | `cosyvoice` | CosyVoice3 0.5B Q8_0 | clone, instructions | 9 languages + Cantonese | ~2.3 GB |
 | `qwen3tts-audiocpp-custom` | Qwen3-TTS 1.7B CustomVoice Q8_0 | 9 preset speakers, instructions | 10 languages | ~2.8 GB |
 | `qwen3tts-audiocpp-design` | Qwen3-TTS 1.7B VoiceDesign Q8_0 | voice design, instructions | 10 languages | ~2.8 GB |
-| `qwen3tts-audiocpp-base` | Qwen3-TTS 0.6B Base Q8_0 | clone | 10 languages | ~1.7 GB |
+| `qwen3tts-audiocpp-base` | Qwen3-TTS 0.6B Base Q8_0 | clone | 10 languages | ~2.0 GB |
 | `ming3tts` | Ming-3.0-tts 0.5B | clone | zh, en, de, es, fr, ko, ja | ~3 GB + venv |
 | `ming3tts-design` | Ming-3.0-tts 0.5B | voice design, instructions | same | shared |
 | `ming3tts-multilingual` | Ming-3.0-tts 0.5B | clone, multilingual | same | shared |

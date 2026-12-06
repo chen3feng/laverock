@@ -312,7 +312,13 @@ impl Manifest {
                 .flatten(),
             EngineKind::Qwen3Tts => match &self.qwen3tts {
                 None => missing("qwen3tts"),
-                Some(c) if c.audio.binary.trim().is_empty() => legacy(),
+                Some(c) if c.audio.binary.trim().is_empty() => Some(
+                    (
+                        "This install is from the retired Python runner. Delete it, then install a Qwen3-TTS (audio.cpp) entry from the model catalog.",
+                        "该安装来自已停用的 Python 运行器。请删除它，再从模型目录安装 Qwen3-TTS（audio.cpp）版本。",
+                    )
+                        .into(),
+                ),
                 Some(_) => None,
             },
             EngineKind::LongCat => self.longcat.is_none().then(|| missing("longcat")).flatten(),
