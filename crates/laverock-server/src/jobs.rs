@@ -185,9 +185,12 @@ impl Job {
         {
             let mut state = self.state.lock().expect("job state lock");
             state.status = JobStatus::Done;
-            state.progress = 1.0;
             state.message = "done".to_string();
         }
+        // Workers report progress as they start each step, so the last update
+        // is short of 1.0 (e.g. (n-1)/n). Publish the completed value before
+        // `done` so an event-driven progress bar ends full instead of short.
+        self.set_progress(1.0, None);
         self.emit("done", json!({ "count": count }));
     }
 
@@ -439,7 +442,8 @@ mod tests {
         assert_eq!(snapshot.status, JobStatus::Done);
         assert_eq!(snapshot.progress, 1.0);
         let kinds: Vec<String> = job.replay().into_iter().map(|(_, e)| e.kind).collect();
-        assert_eq!(kinds, vec!["progress", "done"]);
+        // finish() re-emits progress at 1.0 so subscribers see the bar fill.
+        assert_eq!(kinds, vec!["progress", "progress", "done"]);
 
         let _ = std::fs::remove_dir_all(dir);
     }
