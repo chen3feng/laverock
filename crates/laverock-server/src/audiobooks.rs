@@ -315,6 +315,12 @@ impl AudiobookStore {
             .params
             .as_ref()
             .is_some_and(|params| clean_params(params) != book.params);
+        // The book-level voice is the fallback for segments without their
+        // own voice, so changing it invalidates exactly those segments.
+        let voice_changed = patch
+            .voice_id
+            .as_deref()
+            .is_some_and(|voice| clean_id(voice) != book.voice_id);
 
         if let Some(name) = patch.name.as_deref() {
             book.name = clean_name(name)?;
@@ -349,11 +355,15 @@ impl AudiobookStore {
                 &book.chapters,
                 &mut chapters,
                 engine_changed || preset_changed || params_changed,
+                voice_changed,
             );
             book.chapters = chapters;
         } else if engine_changed || preset_changed || params_changed {
             let dir = self.dir(id)?;
             clear_generated_audio(&dir, &mut book.chapters);
+        } else if voice_changed {
+            let dir = self.dir(id)?;
+            clear_inherited_voice_audio(&dir, &mut book.chapters);
         }
         book.revision += 1;
         book.updated_at = now_secs();
@@ -718,8 +728,9 @@ pub fn synthesize_segment(
 /// limited to `only` when it is non-empty, otherwise every segment that is
 /// not finished. A run without an explicit list therefore resumes where the
 /// last one stopped; editing a segment clears its `tts_path`, so stale audio
-/// is never skipped by mistake.
-fn synthesis_targets(book: &Audiobook, only: &[String]) -> Vec<(usize, usize)> {
+/// is never skipped by mistake. `force` makes an unfiltered run re-synthesize
+/// every spoken segment, including finished ones.
+fn synthesis_targets(book: &Audiobook, only: &[String], force: bool) -> Vec<(usize, usize)> {
     book.chapters
         .iter()
         .enumerate()
@@ -730,10 +741,12 @@ fn synthesis_targets(book: &Audiobook, only: &[String]) -> Vec<(usize, usize)> {
                 .enumerate()
                 .filter(|(_, segment)| !segment.text.trim().is_empty())
                 .filter(|(_, segment)| {
-                    if only.is_empty() {
-                        segment.tts_path.is_empty() || segment.status != "done"
-                    } else {
+                    if !only.is_empty() {
                         only.iter().any(|id| id == &segment.id)
+                    } else if force {
+                        true
+                    } else {
+                        segment.tts_path.is_empty() || segment.status != "done"
                     }
                 })
                 .map(move |(segment, _)| (chapter, segment))
@@ -741,10 +754,20 @@ fn synthesis_targets(book: &Audiobook, only: &[String]) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// Mark every segment in a forced run pending while keeping its cached audio.
+/// A cancelled or failed run can then resume, and the book stays playable and
+/// exportable with the old audio until each segment is replaced.
+fn mark_force_targets_pending(book: &mut Audiobook, targets: &[(usize, usize)]) {
+    for &(chapter, segment) in targets {
+        book.chapters[chapter].segments[segment].status = default_status();
+    }
+}
+
 /// Synthesize the segments with text that still lack finished audio (or only
 /// `only`) into `segments/<id>.mp3`. A run with no explicit list resumes:
-/// segments already marked done are skipped. Finished segments are saved as
-/// they go, so a cancelled or failed run keeps the work already done.
+/// segments already marked done are skipped, unless `force` is set, which
+/// re-runs every spoken segment. Finished segments are saved as they go, so a
+/// cancelled or failed run keeps the work already done.
 ///
 /// Returns the number of segments synthesized.
 #[allow(clippy::too_many_arguments)]
@@ -756,6 +779,7 @@ pub fn synthesize(
     global_pronunciations: &[Replacement],
     book: &mut Audiobook,
     only: &[String],
+    force: bool,
     progress: &dyn Fn(usize, usize),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<usize> {
@@ -773,8 +797,16 @@ pub fn synthesize(
     let (speed, num_steps) = crate::params::speed_and_steps(&params, &defaults);
 
     // Targets are resolved up front so progress can report a stable total.
-    let targets = synthesis_targets(book, only);
+    let force = force && only.is_empty();
+    let targets = synthesis_targets(book, only, force);
     let total = targets.len();
+    // A forced run keeps the old audio on disk but marks every target pending,
+    // so cancelling midway leaves a resumable book instead of a mix of done
+    // and untouched segments.
+    if force && !targets.is_empty() {
+        mark_force_targets_pending(book, &targets);
+        store.save(book)?;
+    }
     let mut voices: HashMap<String, Voice> = HashMap::new();
     let mut done = 0;
 
@@ -1166,8 +1198,16 @@ fn normalize_chapters(chapters: &mut Vec<Chapter>) -> Result<()> {
 }
 
 /// Keep generated audio only for segments whose text, voice, trim and gain
-/// did not change. A changed engine or effect preset invalidates all of it.
-fn keep_generated_audio(dir: &Path, old: &[Chapter], new: &mut [Chapter], invalidate_all: bool) {
+/// did not change. A changed engine or effect preset invalidates all of it;
+/// a changed book-level default voice invalidates the segments that inherit
+/// it (those without a voice of their own).
+fn keep_generated_audio(
+    dir: &Path,
+    old: &[Chapter],
+    new: &mut [Chapter],
+    invalidate_all: bool,
+    default_voice_changed: bool,
+) {
     let previous: HashMap<&str, &AudiobookSegment> = old
         .iter()
         .flat_map(|chapter| chapter.segments.iter())
@@ -1181,6 +1221,7 @@ fn keep_generated_audio(dir: &Path, old: &[Chapter], new: &mut [Chapter], invali
         kept.insert(segment.id.clone());
         let prev = previous.get(segment.id.as_str()).copied();
         let same = !invalidate_all
+            && !(default_voice_changed && segment.voice_id.is_empty())
             && prev.is_some_and(|prev| {
                 prev.text == segment.text
                     && prev.voice_id == segment.voice_id
@@ -1228,6 +1269,21 @@ fn clear_generated_audio(dir: &Path, chapters: &mut [Chapter]) {
     for segment in chapters
         .iter_mut()
         .flat_map(|chapter| chapter.segments.iter_mut())
+    {
+        segment.tts_path.clear();
+        segment.tts_duration = 0.0;
+        segment.status = default_status();
+        remove_segment_files(dir, &segment.id, None);
+    }
+}
+
+/// Invalidate only the segments that use the book's default voice. A segment
+/// with its own voice is unaffected by a book-level voice change.
+fn clear_inherited_voice_audio(dir: &Path, chapters: &mut [Chapter]) {
+    for segment in chapters
+        .iter_mut()
+        .flat_map(|chapter| chapter.segments.iter_mut())
+        .filter(|segment| segment.voice_id.is_empty())
     {
         segment.tts_path.clear();
         segment.tts_duration = 0.0;
@@ -1613,11 +1669,141 @@ mod tests {
         book.chapters[0].segments[1].status = "failed".into();
 
         // Done segments are skipped; failed and pending ones are retried.
-        assert_eq!(synthesis_targets(&book, &[]), vec![(0, 1), (1, 0)]);
+        assert_eq!(synthesis_targets(&book, &[], false), vec![(0, 1), (1, 0)]);
         // An explicit target re-runs even a finished segment.
-        assert_eq!(synthesis_targets(&book, &["s1".to_string()]), vec![(0, 0)]);
+        assert_eq!(
+            synthesis_targets(&book, &["s1".to_string()], false),
+            vec![(0, 0)]
+        );
         // Empty text is never synthesized, even when named.
-        assert!(synthesis_targets(&book, &["s3".to_string()]).is_empty());
+        assert!(synthesis_targets(&book, &["s3".to_string()], false).is_empty());
+        // A forced run includes finished segments but still skips empty text.
+        assert_eq!(
+            synthesis_targets(&book, &[], true),
+            vec![(0, 0), (0, 1), (1, 0)]
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_forced_run_marks_targets_pending_and_keeps_old_audio() {
+        let (store, dir) = store("force-pending");
+        let book = store.create("Book", "", "").unwrap();
+        let mut book = store
+            .update(
+                &book.id,
+                Update {
+                    chapters: Some(vec![chapter(
+                        "c1",
+                        "One",
+                        vec![segment("s1", "done"), segment("s2", "  ")],
+                    )]),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        write_audio(&store, &mut book, "s1", &[0.1; 800]);
+
+        let targets = synthesis_targets(&book, &[], true);
+        assert_eq!(targets, vec![(0, 0)]);
+        mark_force_targets_pending(&mut book, &targets);
+
+        let segment = &book.chapters[0].segments[0];
+        assert_eq!(segment.status, "pending");
+        assert!(!segment.tts_path.is_empty(), "old audio path is kept");
+        assert_eq!(segment.tts_duration, 0.1);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn changing_the_default_voice_invalidates_only_inherited_segments() {
+        let (store, dir) = store("default-voice");
+        let book = store.create("Book", "engine", "voice-old").unwrap();
+        let mut book = store
+            .update(
+                &book.id,
+                Update {
+                    chapters: Some(vec![chapter(
+                        "c1",
+                        "One",
+                        vec![
+                            segment("s1", "inherits"),
+                            AudiobookSegment {
+                                voice_id: "voice-own".into(),
+                                ..segment("s2", "own")
+                            },
+                        ],
+                    )]),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        write_audio(&store, &mut book, "s1", &[0.1; 800]);
+        write_audio(&store, &mut book, "s2", &[0.1; 800]);
+
+        // Resend the same chapters while changing the book-level voice.
+        let changed = store
+            .update(
+                &book.id,
+                Update {
+                    voice_id: Some("voice-new".into()),
+                    chapters: Some(book.chapters.clone()),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        let inherited = &changed.chapters[0].segments[0];
+        assert!(inherited.tts_path.is_empty());
+        assert_eq!(inherited.status, "pending");
+        assert!(store.segment_media(&book.id, "s1").is_err());
+        let own = &changed.chapters[0].segments[1];
+        assert!(!own.tts_path.is_empty());
+        assert_eq!(own.status, "done");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn changing_only_the_default_voice_without_chapters_still_invalidates() {
+        let (store, dir) = store("default-voice-patch");
+        let book = store.create("Book", "engine", "voice-old").unwrap();
+        let mut book = store
+            .update(
+                &book.id,
+                Update {
+                    chapters: Some(vec![chapter(
+                        "c1",
+                        "One",
+                        vec![
+                            segment("s1", "inherits"),
+                            AudiobookSegment {
+                                voice_id: "voice-own".into(),
+                                ..segment("s2", "own")
+                            },
+                        ],
+                    )]),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        write_audio(&store, &mut book, "s1", &[0.1; 800]);
+        write_audio(&store, &mut book, "s2", &[0.1; 800]);
+
+        let changed = store
+            .update(
+                &book.id,
+                Update {
+                    voice_id: Some("voice-new".into()),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        assert!(changed.chapters[0].segments[0].tts_path.is_empty());
+        assert_eq!(changed.chapters[0].segments[0].status, "pending");
+        assert!(!changed.chapters[0].segments[1].tts_path.is_empty());
+        assert_eq!(changed.chapters[0].segments[1].status, "done");
 
         let _ = fs::remove_dir_all(dir);
     }

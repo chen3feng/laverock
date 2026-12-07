@@ -196,26 +196,38 @@ fn check_book_voice(state: &AppState, engine: &str, voice: &str) -> Result<(), A
 }
 
 /// `POST /api/audiobooks/{id}/synthesize` — multipart; repeated `segment`
-/// fields re-run only those segments. Returns `202` with a `job_id`.
+/// fields re-run only those segments, and `force=1` re-runs every spoken
+/// segment instead of resuming. Returns `202` with a `job_id`.
 async fn synthesize_book(
     State(state): State<AppState>,
     Path(id): Path<String>,
     mut multipart: Multipart,
 ) -> Result<Response, ApiError> {
     let mut only = Vec::new();
+    let mut force = false;
     while let Some(field) = multipart
         .next_field()
         .await
         .map_err(|e| ApiError::bad_request(format!("malformed multipart: {e}")))?
     {
-        if field.name() == Some("segment") {
-            let raw = field
-                .text()
-                .await
-                .map_err(|e| ApiError::bad_request(format!("bad segment field: {e}")))?;
-            if !raw.trim().is_empty() {
-                only.push(raw.trim().to_string());
+        match field.name() {
+            Some("segment") => {
+                let raw = field
+                    .text()
+                    .await
+                    .map_err(|e| ApiError::bad_request(format!("bad segment field: {e}")))?;
+                if !raw.trim().is_empty() {
+                    only.push(raw.trim().to_string());
+                }
             }
+            Some("force") => {
+                let raw = field
+                    .text()
+                    .await
+                    .map_err(|e| ApiError::bad_request(format!("bad force field: {e}")))?;
+                force = matches!(raw.trim(), "1" | "true" | "yes");
+            }
+            _ => {}
         }
     }
 
@@ -289,6 +301,7 @@ async fn synthesize_book(
             &global_pronunciations,
             &mut book,
             &only,
+            force,
             &report,
             &cancelled,
         ) {

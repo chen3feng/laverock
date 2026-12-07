@@ -57,6 +57,40 @@ function bookSynthCounts(book) {
   return { total, remaining };
 }
 
+// The draft's copy of a segment, by id.
+function findBookDraftSegment(id) {
+  if (!bookDraft) return null;
+  for (const chapter of bookDraft.chapters) {
+    for (const segment of chapter.segments) {
+      if (segment.id === id) return segment;
+    }
+  }
+  return null;
+}
+
+// Drop a segment's cached audio in the draft so the button and status pills
+// match what the server will do on save. The save request never sends these
+// fields; the server restores the cache when the content really is unchanged.
+function markBookSegmentStale(segment) {
+  if (!segment || (!segment.tts_path && segment.status === 'pending')) return false;
+  segment.tts_path = '';
+  segment.tts_duration = 0;
+  segment.status = 'pending';
+  return true;
+}
+
+// `all` invalidates every segment (engine, parameters, effect preset).
+// Otherwise only segments without a voice of their own are invalidated,
+// because those inherit the book's default voice.
+function invalidateBookAudio({ all = false } = {}) {
+  if (!bookDraft) return;
+  for (const chapter of bookDraft.chapters) {
+    for (const segment of chapter.segments) {
+      if (all || !segment.voice_id) markBookSegmentStale(segment);
+    }
+  }
+}
+
 // ---------------------------------------------------------------- playback
 
 // Only one book plays at a time. Segments are fetched from their cached MP3
@@ -630,22 +664,30 @@ function syncBookMeta() {
   syncBookSynthButton();
 }
 
-// "Generate all" resumes: the label reports how much is left, and a fully
-// generated book disables the button. Edits invalidate audio, so the button
-// comes back when anything needs redoing.
+// "Generate all" resumes: the label reports how much is left. Once every
+// segment is done the same button becomes "Regenerate all", which forces a
+// full re-run (e.g. after the engine model itself changed). Edits invalidate
+// audio in the draft, so the button comes back when anything needs redoing.
 function syncBookSynthButton() {
   const button = $('bookSynthesize');
   if (!button || !bookDraft || bookSynthJobId) return;
   const { total, remaining } = bookSynthCounts(bookDraft);
-  if (total > 0 && remaining === 0) {
-    button.textContent = t('audiobooks.synth.all_done');
+  if (total === 0) {
+    button.textContent = t('audiobooks.synthesize');
     button.disabled = true;
-  } else if (remaining > 0 && remaining < total) {
+    delete button.dataset.force;
+  } else if (remaining === 0) {
+    button.textContent = t('audiobooks.synth.regenerate_all');
+    button.disabled = false;
+    button.dataset.force = '1';
+  } else if (remaining < total) {
     button.textContent = t('audiobooks.synth.resume', { n: remaining });
     button.disabled = false;
+    delete button.dataset.force;
   } else {
     button.textContent = t('audiobooks.synthesize');
     button.disabled = false;
+    delete button.dataset.force;
   }
 }
 
@@ -784,6 +826,28 @@ function bookSegmentRow(segment, chapterIndex, index) {
     (segment.pronunciations || []).length ? `(${segment.pronunciations.length})` : '';
   const voice = row.querySelector('.book-seg-voice');
   fillBookVoiceSelect(voice, bookEngineId(), segment.voice_id, 'audiobooks.segment.voice.default');
+
+  // Editing anything that affects the spoken audio marks this segment stale in
+  // the draft, so "Generate all" re-enables without a manual save first.
+  const markStale = () => {
+    const draftSegment = findBookDraftSegment(segment.id);
+    if (markBookSegmentStale(draftSegment)) {
+      const pill = row.querySelector('.pill');
+      pill.className = 'pill';
+      pill.textContent = bookStatusLabel('pending');
+      row.querySelector('.book-seg-head .hint').textContent = '';
+      row.querySelector('.seg-play').hidden = true;
+    }
+    // Text going empty (or coming back) also changes the total, so always
+    // refresh the button, not only when cached audio was dropped.
+    syncBookSynthButton();
+  };
+  row.querySelector('.book-seg-text').addEventListener('input', markStale);
+  voice.addEventListener('change', markStale);
+  row.querySelector('.book-seg-trim').addEventListener('change', markStale);
+  row.querySelector('.book-seg-gain').addEventListener('input', markStale);
+  row.querySelector('.book-seg-pron-text').addEventListener('input', markStale);
+  row.querySelector('.book-seg-pron-ignore').addEventListener('change', markStale);
 
   row.querySelector('.seg-preview').onclick = (e) => previewSegment(chapterIndex, index, e.currentTarget);
   row.querySelector('.seg-play').onclick = () => playBookSegment(segment.id);
@@ -1004,8 +1068,19 @@ async function previewSegment(chapterIndex, index, button) {
   }
 }
 
-async function synthesizeBook(only = []) {
+async function synthesizeBook(only = [], { force = false } = {}) {
   if (!currentBook || bookSynthJobId) return;
+  if (force) {
+    const { total } = bookSynthCounts(bookDraft || currentBook);
+    const yes = await confirmAction(
+      t('audiobooks.synth.regenerate_confirm', { n: total }),
+      {
+        title: t('audiobooks.synth.regenerate_all'),
+        okText: t('audiobooks.synth.regenerate_all'),
+      },
+    );
+    if (!yes) return;
+  }
   try {
     await saveBook(true);
   } catch (e) {
@@ -1014,6 +1089,7 @@ async function synthesizeBook(only = []) {
   }
   const fd = new FormData();
   for (const id of only) fd.append('segment', id);
+  if (force) fd.append('force', '1');
   const progress = $('bookSynthProgress');
   const status = $('bookSynthStatus');
   progress.hidden = false;
@@ -1421,13 +1497,42 @@ $('bookEngine').onchange = () => {
   // defaults instead of carrying the old engine's values.
   bookDraft.params = {};
   renderBookEngineParams(bookDraft.engine_id, null);
+  // Every cached segment was spoken by the old engine.
+  invalidateBookAudio({ all: true });
   renderBookChapters();
 };
+// The default voice only affects segments that inherit it (empty voice_id);
+// the effect preset is applied to every segment.
+$('bookVoice').onchange = () => {
+  if (!bookDraft) return;
+  collectBookEditor();
+  invalidateBookAudio();
+  renderBookChapters();
+};
+$('bookPreset').onchange = () => {
+  if (!bookDraft) return;
+  collectBookEditor();
+  invalidateBookAudio({ all: true });
+  renderBookChapters();
+};
+// Engine parameters change the audio for the whole book. Sliders fire `input`
+// while dragging, so only update the button then; on `change` (release/select)
+// also rebuild the status pills.
+function markBookParamsStale(collect) {
+  if (!bookDraft) return;
+  if (collect) collectBookEditor();
+  invalidateBookAudio({ all: true });
+  if (collect) renderBookChapters();
+  else syncBookSynthButton();
+}
+$('bookEngineParams').addEventListener('input', () => markBookParamsStale(false));
+$('bookEngineParams').addEventListener('change', () => markBookParamsStale(true));
 $('bookSave').onclick = () => {
   saveBook().catch((e) => toast(t('audiobooks.save_failed') + e.message, true));
 };
 $('importBookBtn').onclick = importNewBook;
-$('bookSynthesize').onclick = () => synthesizeBook();
+$('bookSynthesize').onclick = () =>
+  synthesizeBook([], { force: $('bookSynthesize').dataset.force === '1' });
 $('bookSynthCancel').onclick = cancelBookSynth;
 $('bookExport').onclick = () => exportBook();
 $('bookClose').onclick = () => {

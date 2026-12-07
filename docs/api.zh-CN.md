@@ -326,7 +326,7 @@ SRT，WebM 中使用 WebVTT；无法容纳的容器会报错，除非关闭字�
 | `GET/POST /api/audiobooks` | 列出，或用 JSON `{name, engine_id?, voice_id?}` 创建 |
 | `POST /api/audiobooks/parse` | JSON `{text, title?, skip_front_matter?}` → `{title, chapters: [{title, segments: [string]}], segments}` |
 | `GET/PATCH/DELETE /api/audiobooks/:id` | 读取、更新或删除一本书 |
-| `POST /api/audiobooks/:id/synthesize` | multipart；重复 `segment` 字段只重跑这些段落 → `202 {"job_id": …}` |
+| `POST /api/audiobooks/:id/synthesize` | multipart；重复 `segment` 字段只重跑这些段落，`force=1` 重跑所有有文字的段落 → `202 {"job_id": …}` |
 | `POST /api/audiobooks/:id/preview` | JSON 段落试听；返回 WAV，不写入书籍 |
 | `POST /api/audiobooks/:id/export` | multipart `format=wav\|mp3\|mp3-split\|m4b`，可选 `bitrate`（16–128 kbps）→ `202` |
 | `GET /api/audiobooks/:id/segments/:segment/audio` | 缓存的段落音频（MP3；旧书可能是 WAV） |
