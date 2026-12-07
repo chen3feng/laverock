@@ -340,8 +340,10 @@ SRT，WebM 中使用 WebVTT；无法容纳的容器会报错，除非关闭字�
 预设或参数会使整本书失效。修改全局发音替换表会把所有书籍的段落标记为待生成。
 
 不带显式 `segment` 列表的合成会跳过已完成段落，从上次停止处继续；每完成一段
-立即保存。导出格式为 WAV、带 ID3 章节标记的 MP3、按章节拆分的 ZIP，以及
-M4B（需要 `ffmpeg`）。段落缓存是 128 kbps，因此导出码率上限也是 128。
+立即保存，并在保存后发出一个 `segment` 任务事件（`{id, path, duration,
+status}`），客户端可以在整本结束前播放该段。导出格式为 WAV、带 ID3 章节标记
+的 MP3、按章节拆分的 ZIP，以及 M4B（需要 `ffmpeg`）。段落缓存是 128 kbps，
+因此导出码率上限也是 128。
 
 ## 后台任务
 
@@ -352,7 +354,7 @@ M4B（需要 `ffmpeg`）。段落缓存是 128 kbps，因此导出码率上限�
 `GET /api/jobs/:id/events` 是 SSE 流：第一帧是 `snapshot`（`id`、`kind`、
 `status`、`progress`、`message`、`artifacts`），随后回放缓冲事件并跟进实时
 事件，直到 `done` 或 `error`。事件类型为 `stage`、`progress`、`audio`、
-`artifact`、`done`、`error`。重连会回放错过的事件。`POST …/cancel` 设置取消
+`artifact`、`segment`、`done`、`error`。重连会回放错过的事件。`POST …/cancel` 设置取消
 标志；工作进程会在分段之间停止。
 
 ## 系统、模型与设置

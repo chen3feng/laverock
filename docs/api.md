@@ -384,9 +384,11 @@ segments pending.
 
 A synthesis run without an explicit `segment` list skips finished segments
 and resumes where the last run stopped; finished segments are saved as they
-go. Export formats are WAV, MP3 with ID3 chapter marks, a ZIP of one MP3 per
-chapter, and M4B (requires `ffmpeg`). The segment cache is 128 kbps, so the
-export bitrate is capped there.
+go, and each one emits a `segment` job event (`{id, path, duration, status}`)
+right after it is saved, so a client can play it before the run ends. Export
+formats are WAV, MP3 with ID3 chapter marks, a ZIP of one MP3 per chapter,
+and M4B (requires `ffmpeg`). The segment cache is 128 kbps, so the export
+bitrate is capped there.
 
 ## Background jobs
 
@@ -399,7 +401,8 @@ background. Jobs live in the server process and their artifacts stay under
 `GET /api/jobs/:id/events` is an SSE stream: the first frame is a
 `snapshot` (`id`, `kind`, `status`, `progress`, `message`, `artifacts`), then
 buffered events are replayed and live ones follow until `done` or `error`.
-Event kinds are `stage`, `progress`, `audio`, `artifact`, `done` and `error`.
+Event kinds are `stage`, `progress`, `audio`, `artifact`, `segment`, `done` and
+`error`.
 Reconnecting replays what was missed. `POST …/cancel` sets the cancellation
 flag; the worker stops between takes.
 

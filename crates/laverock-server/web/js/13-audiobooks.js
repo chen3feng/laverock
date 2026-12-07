@@ -91,6 +91,27 @@ function invalidateBookAudio({ all = false } = {}) {
   }
 }
 
+// A segment saved by a running job is playable right away: update the draft
+// and its row in place, instead of waiting for the whole book to finish.
+function applyBookSegmentDone(id, duration, path) {
+  const segment = findBookDraftSegment(id);
+  if (!segment) return;
+  segment.tts_path = path || `segments/${id}.mp3`;
+  segment.tts_duration = duration || 0;
+  segment.status = 'done';
+  const row = document.querySelector(
+    `#bookChapters .book-seg[data-id="${CSS.escape(id)}"]`,
+  );
+  if (!row) return;
+  const pill = row.querySelector('.pill');
+  pill.className = 'pill ok';
+  pill.textContent = bookStatusLabel('done');
+  row.querySelector('.book-seg-head .hint').textContent =
+    duration ? fmtDur(duration) : '';
+  row.querySelector('.seg-play').hidden = false;
+  syncBookMeta();
+}
+
 // ---------------------------------------------------------------- playback
 
 // Only one book plays at a time. Segments are fetched from their cached MP3
@@ -1107,6 +1128,7 @@ async function synthesizeBook(only = [], { force = false } = {}) {
         },
         stage: (e) => { status.textContent = e.message; },
         progress: (e) => { progress.value = e.value; },
+        segment: (e) => applyBookSegmentDone(e.id, e.duration, e.path),
       },
     );
     status.textContent = result.cancelled
@@ -1315,7 +1337,9 @@ function playBookSegment(segmentId) {
     return;
   }
   player.dataset.segment = segmentId;
-  player.src = `/api/audiobooks/${encodeURIComponent(currentBook.id)}/segments/${encodeURIComponent(segmentId)}/audio`;
+  // A regenerated segment reuses the same URL, so bypass the browser cache
+  // and always fetch the bytes currently on disk.
+  player.src = `/api/audiobooks/${encodeURIComponent(currentBook.id)}/segments/${encodeURIComponent(segmentId)}/audio?t=${Date.now()}`;
   pauseOtherAudio(player);
   player.play().catch(() => toast(t('ui.failed'), true));
 }
