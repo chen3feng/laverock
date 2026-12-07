@@ -293,6 +293,17 @@ async fn synthesize_book(
             worker.set_progress(value, Some(&message));
         };
         let cancelled = || worker.is_cancelled();
+        let segment_done = |id: &str, duration: f32| {
+            worker.emit(
+                "segment",
+                serde_json::json!({
+                    "id": id,
+                    "path": format!("{}/{id}.mp3", audiobooks::SEGMENT_DIR),
+                    "duration": duration,
+                    "status": "done",
+                }),
+            );
+        };
         match audiobooks::synthesize(
             &store,
             &manager,
@@ -303,6 +314,7 @@ async fn synthesize_book(
             &only,
             force,
             &report,
+            &segment_done,
             &cancelled,
         ) {
             Ok(count) if worker.is_cancelled() => worker.finish_cancelled(count as u32),

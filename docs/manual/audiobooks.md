@@ -80,6 +80,8 @@ Press **Generate all**. The job walks the book in order and saves each
 finished segment immediately as an MP3 cache, so:
 
 - Switching pages or closing the editor does not lose progress.
+- As soon as a segment finishes, its **▶** button plays it — no need to wait
+  for the whole book.
 - **Cancel** stops between segments and keeps what is done.
 - Running again skips finished segments and continues with the rest; the
   button shows **Generate remaining (n)**.
@@ -87,8 +89,9 @@ finished segment immediately as an MP3 cache, so:
 When every segment is done, the same button becomes **Regenerate all**. Use
 it after the engine model itself changed, or to re-roll the whole book. It
 asks for confirmation first; old audio stays playable and exportable while
-the new audio replaces each segment, and cancelling midway leaves the
-remaining segments resumable with **Generate remaining (n)**.
+the new audio replaces each segment, and each replaced segment can be
+auditioned immediately. Cancelling midway leaves the remaining segments
+resumable with **Generate remaining (n)**.
 
 Progress and the current segment are shown above the tree. A segment that
 fails is marked failed; fix its settings and re-run it alone.

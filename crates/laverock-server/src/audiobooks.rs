@@ -31,7 +31,7 @@ use std::{
 };
 
 const BOOK_FILE: &str = "book.json";
-const SEGMENT_DIR: &str = "segments";
+pub(crate) const SEGMENT_DIR: &str = "segments";
 const EXPORT_DIR: &str = "exports";
 const MAX_SEGMENT_CHARS: usize = 20_000;
 const MAX_CHAPTER_TITLE_CHARS: usize = 200;
@@ -769,6 +769,9 @@ fn mark_force_targets_pending(book: &mut Audiobook, targets: &[(usize, usize)]) 
 /// re-runs every spoken segment. Finished segments are saved as they go, so a
 /// cancelled or failed run keeps the work already done.
 ///
+/// `segment_done` is called with each finished segment's id and duration right
+/// after it is saved, so a UI can make it playable while the run continues.
+///
 /// Returns the number of segments synthesized.
 #[allow(clippy::too_many_arguments)]
 pub fn synthesize(
@@ -781,6 +784,7 @@ pub fn synthesize(
     only: &[String],
     force: bool,
     progress: &dyn Fn(usize, usize),
+    segment_done: &dyn Fn(&str, f32),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<usize> {
     let engine_id = book.engine_id.trim().to_string();
@@ -858,6 +862,9 @@ pub fn synthesize(
         segment.tts_duration = duration;
         segment.status = "done".to_string();
         store.save(book)?;
+        // The audio file and book.json are both durable now, so the segment
+        // can be played or exported before the rest of the run finishes.
+        segment_done(&segment_id, duration);
         done += 1;
     }
 

@@ -77,6 +77,7 @@ function watchJob(id, handlers = {}) {
     });
     source.addEventListener('stage', (event) => dispatch('stage', parse(event)));
     source.addEventListener('progress', (event) => dispatch('progress', parse(event)));
+    source.addEventListener('segment', (event) => dispatch('segment', parse(event)));
     source.addEventListener('audio', (event) => dispatch('audio', parse(event)));
     source.addEventListener('artifact', (event) => dispatch('artifact', parse(event)));
     source.addEventListener('done', (event) => {
