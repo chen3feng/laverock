@@ -3,9 +3,27 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="color-scheme" content="dark" />
+<meta name="color-scheme" content="light dark" />
+<meta name="theme-color" content="#f5f7fb" />
 <link rel="icon" type="image/png" sizes="32x32" href="{{favicon}}" />
 <title>Laverock</title>
+<script>
+// Resolve Light / Dark / Auto before the first paint, so a light UI never
+// flashes dark (or the reverse) while the rest of the SPA boots. Auto follows
+// the system appearance; macOS and iOS switch it at sunset/sunrise.
+(function () {
+  try {
+    var pref = localStorage.getItem('laverock.theme');
+    var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var theme = pref === 'light' || pref === 'dark' ? pref : (dark ? 'dark' : 'light');
+    var root = document.documentElement;
+    root.dataset.theme = theme;
+    root.style.colorScheme = theme;
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0e0f13' : '#f5f7fb');
+  } catch (_) {}
+})();
+</script>
 <style>
 {{styles.css}}
 </style>
