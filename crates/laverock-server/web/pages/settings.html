@@ -12,6 +12,16 @@
         <div class="hint" data-i18n="language.hint">跟随系统时按浏览器语言自动选择；选择会保存在本设备。</div>
       </div>
 
+      <div class="card">
+        <label for="settingsTheme" data-i18n="theme">主题</label>
+        <select id="settingsTheme">
+          <option value="auto" data-i18n="theme.auto">跟随系统</option>
+          <option value="light" data-i18n="theme.light">浅色</option>
+          <option value="dark" data-i18n="theme.dark">深色</option>
+        </select>
+        <div class="hint" data-i18n="theme.hint">「跟随系统」会随 macOS / iOS 的浅色、深色外观实时切换；选择会保存在本设备。</div>
+      </div>
+
       <div class="card" id="downloadSettings" hidden>
         <label data-i18n="settings.downloads">下载网络</label>
         <div class="hint" style="margin:0 0 14px" data-i18n="settings.downloads.hint">代理与镜像只影响模型下载脚本，不会改变本机推理。</div>
