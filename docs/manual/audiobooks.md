@@ -68,8 +68,11 @@ A segment carries:
 - **Re-generate this segment only** — after a text or voice change.
 
 Editing a segment's text, voice, trim, gain or overrides marks its cached
-audio stale. Changing the global pronunciation table marks every segment in
-every book pending, because the spoken text may have changed.
+audio stale. Changing the engine, its parameters or the effect preset marks
+every segment stale; changing the book's default voice marks the segments
+that inherit it (those without a voice of their own). Changing the global
+pronunciation table marks every segment in every book pending, because the
+spoken text may have changed.
 
 ## Generating
 
@@ -80,6 +83,12 @@ finished segment immediately as an MP3 cache, so:
 - **Cancel** stops between segments and keeps what is done.
 - Running again skips finished segments and continues with the rest; the
   button shows **Generate remaining (n)**.
+
+When every segment is done, the same button becomes **Regenerate all**. Use
+it after the engine model itself changed, or to re-roll the whole book. It
+asks for confirmation first; old audio stays playable and exportable while
+the new audio replaces each segment, and cancelling midway leaves the
+remaining segments resumable with **Generate remaining (n)**.
 
 Progress and the current segment are shown above the tree. A segment that
 fails is marked failed; fix its settings and re-run it alone.

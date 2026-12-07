@@ -367,7 +367,7 @@ An audiobook is a chapter/segment tree with no source clip and no timeline.
 | `GET/POST /api/audiobooks` | list, or create with JSON `{name, engine_id?, voice_id?}` |
 | `POST /api/audiobooks/parse` | JSON `{text, title?, skip_front_matter?}` → `{title, chapters: [{title, segments: [string]}], segments}` |
 | `GET/PATCH/DELETE /api/audiobooks/:id` | read, update or delete a book |
-| `POST /api/audiobooks/:id/synthesize` | multipart; repeated `segment` fields re-run only those segments → `202 {"job_id": …}` |
+| `POST /api/audiobooks/:id/synthesize` | multipart; repeated `segment` fields re-run only those segments, `force=1` re-runs every spoken segment → `202 {"job_id": …}` |
 | `POST /api/audiobooks/:id/preview` | JSON segment preview; returns a WAV and writes nothing |
 | `POST /api/audiobooks/:id/export` | multipart `format=wav\|mp3\|mp3-split\|m4b`, optional `bitrate` (16–128 kbps) → `202` |
 | `GET /api/audiobooks/:id/segments/:segment/audio` | cached segment audio (MP3, or WAV in older books) |
