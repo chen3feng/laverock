@@ -228,7 +228,7 @@ fn should_reflow(lines: &[&str]) -> bool {
     body.iter().any(|line| !ends_sentence(line))
 }
 
-fn ends_sentence(line: &str) -> bool {
+pub(crate) fn ends_sentence(line: &str) -> bool {
     let mut chars = line.trim_end().chars().rev();
     let mut last = match chars.next() {
         Some(c) => c,
