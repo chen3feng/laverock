@@ -1421,18 +1421,34 @@ async function readTextFile(file) {
   }
 }
 
-async function parseBookText(file, skipFrontMatter) {
-  const text = await readTextFile(file);
-  if (!text.trim()) throw new Error(t('audiobooks.import.empty_file'));
-  const title = file.name
+function bookFileTitle(file) {
+  return file.name
     .replace(/\.[^.]+$/, '')
     .replace(/[_\-\s]*(全文|全本|完本|精校版)$/, '')
     .trim();
-  const parsed = await api('/api/audiobooks/parse', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, title, skip_front_matter: !!skipFrontMatter }),
-  });
+}
+
+async function parseBookFile(file, skipFrontMatter) {
+  const title = bookFileTitle(file);
+  let parsed;
+  if (/\.pdf$/i.test(file.name)) {
+    // PDF text extraction runs on the server: poppler when installed,
+    // otherwise the built-in Rust extractor.
+    const fd = new FormData();
+    fd.append('file', file);
+    if (skipFrontMatter) fd.append('skip_front_matter', '1');
+    parsed = await api('/api/audiobooks/import', { method: 'POST', body: fd });
+  } else if (/\.txt$/i.test(file.name)) {
+    const text = await readTextFile(file);
+    if (!text.trim()) throw new Error(t('audiobooks.import.empty_file'));
+    parsed = await api('/api/audiobooks/parse', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, title, skip_front_matter: !!skipFrontMatter }),
+    });
+  } else {
+    throw new Error(t('audiobooks.import.unsupported'));
+  }
   if (!parsed.chapters || !parsed.chapters.length) {
     throw new Error(t('audiobooks.import.no_chapters'));
   }
@@ -1453,7 +1469,7 @@ async function pickBookFile() {
     message: t('audiobooks.import.hint'),
     okText: t('audiobooks.import.run'),
     fields: [
-      { type: 'file', name: 'file', accept: '.txt,text/plain', label: t('audiobooks.import.file') },
+      { type: 'file', name: 'file', accept: '.txt,.pdf,text/plain,application/pdf', label: t('audiobooks.import.file') },
       {
         type: 'checkbox',
         name: 'skip_front_matter',
@@ -1476,7 +1492,7 @@ async function importNewBook() {
   const button = $('importBookBtn');
   button.disabled = true;
   try {
-    const parsed = await parseBookText(picked.file, picked.skip_front_matter);
+    const parsed = await parseBookFile(picked.file, picked.skip_front_matter);
     const name = parsed.title || t('audiobooks.default_name');
     const book = await api('/api/audiobooks', {
       method: 'POST',

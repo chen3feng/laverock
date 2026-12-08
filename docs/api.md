@@ -52,6 +52,7 @@ describes the loopback listener.
 | GET | `/api/projects/:id/files/:name` · `/subtitles` | exports and subtitle downloads |
 | GET/POST | `/api/audiobooks` | audiobook library |
 | POST | `/api/audiobooks/parse` | split plain text into chapters and segments |
+| POST | `/api/audiobooks/import` | extract text from a text-based PDF and split it into chapters |
 | GET/PATCH/DELETE | `/api/audiobooks/:id` | one audiobook |
 | POST | `/api/audiobooks/:id/synthesize` · `/preview` · `/export` | audiobook jobs |
 | GET | `/api/audiobooks/:id/segments/:segment/audio` · `/files/:name` | segment audio and exports |
@@ -366,12 +367,17 @@ An audiobook is a chapter/segment tree with no source clip and no timeline.
 | --- | --- |
 | `GET/POST /api/audiobooks` | list, or create with JSON `{name, engine_id?, voice_id?}` |
 | `POST /api/audiobooks/parse` | JSON `{text, title?, skip_front_matter?}` → `{title, chapters: [{title, segments: [string]}], segments}` |
+| `POST /api/audiobooks/import` | multipart `file` (text-based PDF) + `skip_front_matter?` → the same parsed-book shape |
 | `GET/PATCH/DELETE /api/audiobooks/:id` | read, update or delete a book |
 | `POST /api/audiobooks/:id/synthesize` | multipart; repeated `segment` fields re-run only those segments, `force=1` re-runs every spoken segment → `202 {"job_id": …}` |
 | `POST /api/audiobooks/:id/preview` | JSON segment preview; returns a WAV and writes nothing |
 | `POST /api/audiobooks/:id/export` | multipart `format=wav\|mp3\|mp3-split\|m4b`, optional `bitrate` (16–128 kbps) → `202` |
 | `GET /api/audiobooks/:id/segments/:segment/audio` | cached segment audio (MP3, or WAV in older books) |
 | `GET /api/audiobooks/:id/files/:name` | a recorded export |
+
+`/import` accepts a text-based PDF up to 64 MB. It runs `pdftotext` when
+poppler is installed and otherwise falls back to a pure-Rust extractor;
+scanned PDFs have no text layer and return a 400.
 
 `PATCH` accepts `name`, `engine_id`, `voice_id`, `params`, `effect_preset`,
 `paragraph_gap_ms` (≤5000), `chapter_gap_ms` (≤10000) and `chapters`. A

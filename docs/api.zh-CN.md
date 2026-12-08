@@ -50,6 +50,7 @@ Cookie）；以下均指回环监听。
 | GET | `/api/projects/:id/files/:name` · `/subtitles` | 导出文件与字幕下载 |
 | GET/POST | `/api/audiobooks` | 有声书库 |
 | POST | `/api/audiobooks/parse` | 把纯文本拆成章节与段落 |
+| POST | `/api/audiobooks/import` | 从文本型 PDF 提取文字并拆成章节 |
 | GET/PATCH/DELETE | `/api/audiobooks/:id` | 单本有声书 |
 | POST | `/api/audiobooks/:id/synthesize` · `/preview` · `/export` | 有声书任务 |
 | GET | `/api/audiobooks/:id/segments/:segment/audio` · `/files/:name` | 段落音频与导出 |
@@ -325,12 +326,16 @@ SRT，WebM 中使用 WebVTT；无法容纳的容器会报错，除非关闭字�
 | --- | --- |
 | `GET/POST /api/audiobooks` | 列出，或用 JSON `{name, engine_id?, voice_id?}` 创建 |
 | `POST /api/audiobooks/parse` | JSON `{text, title?, skip_front_matter?}` → `{title, chapters: [{title, segments: [string]}], segments}` |
+| `POST /api/audiobooks/import` | multipart `file`（文本型 PDF）+ 可选 `skip_front_matter` → 与 parse 相同的结构 |
 | `GET/PATCH/DELETE /api/audiobooks/:id` | 读取、更新或删除一本书 |
 | `POST /api/audiobooks/:id/synthesize` | multipart；重复 `segment` 字段只重跑这些段落，`force=1` 重跑所有有文字的段落 → `202 {"job_id": …}` |
 | `POST /api/audiobooks/:id/preview` | JSON 段落试听；返回 WAV，不写入书籍 |
 | `POST /api/audiobooks/:id/export` | multipart `format=wav\|mp3\|mp3-split\|m4b`，可选 `bitrate`（16–128 kbps）→ `202` |
 | `GET /api/audiobooks/:id/segments/:segment/audio` | 缓存的段落音频（MP3；旧书可能是 WAV） |
 | `GET /api/audiobooks/:id/files/:name` | 已记录的导出文件 |
+
+`/import` 接受最大 64 MB 的文本型 PDF。安装了 poppler 时使用 `pdftotext`，
+否则回退到纯 Rust 提取器；扫描件没有文字层，会返回 400。
 
 `PATCH` 接受 `name`、`engine_id`、`voice_id`、`params`、`effect_preset`、
 `paragraph_gap_ms`（≤5000）、`chapter_gap_ms`（≤10000）与 `chapters`。段落

@@ -206,6 +206,11 @@ messages! {
           zh: "请先选择合成引擎再生成有声书。" },
     AudiobookSynthProgress = "audiobook_synth_progress"
         { en: "Synthesizing segment {i}/{n}…", zh: "正在生成第 {i}/{n} 段…" },
+    AudiobookImportPdfNoText = "audiobook_import_pdf_no_text"
+        { en: "No text could be extracted from this PDF; it may be a scan or encrypted.",
+          zh: "这个 PDF 里没有可提取的文字，可能是扫描件或加密文件。" },
+    AudiobookImportPdfUnreadable = "audiobook_import_pdf_unreadable"
+        { en: "Could not read this PDF.", zh: "无法读取这个 PDF。" },
     AudiobookNoAudio = "audiobook_no_audio"
         { en: "No segment has audio yet; generate the audiobook first.",
           zh: "还没有任何分段生成音频；请先生成有声书。" },
