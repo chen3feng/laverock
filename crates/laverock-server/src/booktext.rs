@@ -59,12 +59,16 @@ pub fn parse(text: &str, fallback_title: &str, skip_front_matter: bool) -> Parse
     // The paragraph being assembled. It survives blank lines because a page
     // break can leave the rest of a sentence starting a new block.
     let mut pending = String::new();
+    let mut previous_line: Option<&str> = None;
+    let mut previous_was_heading = false;
 
     for (index, line) in lines.iter().copied().enumerate() {
         if line.is_empty() {
             flush_block(&mut block, &mut pending, &mut current_segments);
             continue;
         }
+        let previous = previous_line.replace(line);
+        let previous_heading = std::mem::take(&mut previous_was_heading);
         if Some(index) == toc_index {
             in_toc = true;
             flush_block(&mut block, &mut pending, &mut current_segments);
@@ -78,6 +82,7 @@ pub fn parse(text: &str, fallback_title: &str, skip_front_matter: bool) -> Parse
                 finish_pending(&mut pending, &mut current_segments);
                 flush(&mut chapters, &mut current_title, &mut current_segments);
                 current_title = heading;
+                previous_was_heading = true;
                 continue;
             }
             // Skip the numbered entries; a line that is neither an entry nor
@@ -91,11 +96,14 @@ pub fn parse(text: &str, fallback_title: &str, skip_front_matter: bool) -> Parse
             continue;
         }
         if let Some(heading) = chapter_heading(line) {
-            flush_block(&mut block, &mut pending, &mut current_segments);
-            finish_pending(&mut pending, &mut current_segments);
-            flush(&mut chapters, &mut current_title, &mut current_segments);
-            current_title = heading;
-            continue;
+            if !is_numbered_list_continuation(line, previous, previous_heading) {
+                flush_block(&mut block, &mut pending, &mut current_segments);
+                finish_pending(&mut pending, &mut current_segments);
+                flush(&mut chapters, &mut current_title, &mut current_segments);
+                current_title = heading;
+                previous_was_heading = true;
+                continue;
+            }
         }
         block.push(line);
     }
@@ -314,6 +322,60 @@ pub(crate) fn chapter_heading(line: &str) -> Option<String> {
     recognized.then(|| collapse_heading_spaces(line))
 }
 
+/// A table row such as "3. CAS" below "2. Add Fetch" is a numbered list item,
+/// not a chapter heading. Suppress only a short all-caps abbreviation after a
+/// prose-like numbered item, so a real "3. THE RETURN" still starts a chapter.
+fn is_numbered_list_continuation(
+    line: &str,
+    previous: Option<&str>,
+    previous_was_heading: bool,
+) -> bool {
+    if previous_was_heading {
+        return false;
+    }
+    let Some((number, title)) = split_numbered(line) else {
+        return false;
+    };
+    let Some((previous_number, previous_title)) = previous.and_then(split_numbered) else {
+        return false;
+    };
+    if previous_number.checked_add(1) != Some(number) {
+        return false;
+    }
+    if !previous_title.chars().any(|c| c.is_lowercase()) {
+        return false;
+    }
+    let title = title.trim();
+    let word = title.trim_matches(|c: char| !c.is_alphabetic());
+    !title.contains(char::is_whitespace)
+        && (2..=4).contains(&word.chars().count())
+        && word.chars().all(char::is_uppercase)
+}
+
+/// Split "12. TITLE" or "3 CAS" into the number and the title. A bare number
+/// and a number followed by punctuation that is not a separator do not match.
+fn split_numbered(line: &str) -> Option<(u32, &str)> {
+    let line = line.trim_start();
+    let digits = line.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 || digits > 3 {
+        return None;
+    }
+    let number = line[..digits].parse::<u32>().ok()?;
+    let rest = &line[digits..];
+    if !rest
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_whitespace() || ".、:：-—–".contains(c))
+    {
+        return None;
+    }
+    let title = rest.trim_start_matches(|c: char| c.is_whitespace() || ".、:：-—–".contains(c));
+    if title.is_empty() {
+        return None;
+    }
+    Some((number, title))
+}
+
 /// PDF extraction often leaves a wide gap between a chapter number and its
 /// title ("PART I       LOST IN THE COSMOS"). Collapse runs of ASCII spaces
 /// for display; a single ideographic space in Chinese headings is kept.
@@ -482,6 +544,18 @@ fn numbered_title_heading(line: &str) -> bool {
     if letters.len() < 3 {
         return false;
     }
+    // A title contains at least one real word. Without this, a table row such
+    // as "1 0x 7FF000000 D" (hex digits read as uppercase letters) or
+    // "0 1RC 2RC …" looks like a numbered heading.
+    if !title.split_whitespace().any(|word| {
+        let word = word.trim_matches(|c: char| !c.is_alphabetic());
+        word.chars().filter(|c| c.is_alphabetic()).count() >= 3
+            && word
+                .chars()
+                .all(|c| c.is_alphabetic() || matches!(c, '-' | '’' | '\''))
+    }) {
+        return false;
+    }
     let uppercase = letters.iter().filter(|c| c.is_uppercase()).count();
     uppercase * 10 >= letters.len() * 7
 }
@@ -634,6 +708,7 @@ mod tests {
             "12. THE RETURN",
             "3: THE LONG NIGHT",
             "13 BANG!",
+            "30 GOOD-BYE",
         ] {
             assert!(
                 chapter_heading(heading).is_some(),
@@ -645,6 +720,8 @@ mod tests {
             "1,000 miles an hour at the equator",
             "1984",
             "1 lowercase title",
+            "1 0x 7FF000000 D",
+            "0 1RC 2RC 3RC 4RC 5RC 6RC 7RC 8RC 9RC",
         ] {
             assert!(
                 chapter_heading(line).is_none(),
@@ -655,6 +732,19 @@ mod tests {
             chapter_heading("1   HOW TO BUILD A UNIVERSE").as_deref(),
             Some("1 HOW TO BUILD A UNIVERSE")
         );
+    }
+
+    #[test]
+    fn a_table_list_item_is_not_a_chapter_heading() {
+        let book = parse("1. Exchange Add\n2. Add Fetch\n\n3. CAS\n\n0.23s\n", "Book");
+        assert_eq!(book.chapters.len(), 1);
+
+        let book = parse(
+            "1. Exchange Add\n2. Add Fetch\n\n3. THE RETURN\n\nBody text.\n",
+            "Book",
+        );
+        assert_eq!(book.chapters.len(), 2);
+        assert_eq!(book.chapters[1].title, "3. THE RETURN");
     }
 
     #[test]

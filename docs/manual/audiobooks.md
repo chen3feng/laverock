@@ -27,7 +27,9 @@ Press **Import book** and choose a local `.txt` or `.pdf` file. The importer:
 PDF import handles text-based PDFs only; a scanned book needs OCR first.
 When poppler's `pdftotext` is installed it is used for extraction; its word
 positions and font sizes give the best layout, superscript and footnote
-handling. Otherwise a built-in Rust extractor runs, so no extra tools are
+handling. Two-column pages are read down the left column and then the right,
+and running headers, footers and page numbers are dropped. Otherwise a
+built-in Rust extractor runs, so no extra tools are
 required, but footnotes and complex layouts are handled less reliably. **Skip table of contents and title page** drops a
 printed TOC and title page so narration starts with the first real chapter.
 Text files up to 32 MB and PDFs up to 64 MB are accepted. EPUB is not
