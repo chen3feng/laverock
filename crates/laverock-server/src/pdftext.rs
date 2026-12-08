@@ -144,6 +144,7 @@ fn temp_pdf_path() -> PathBuf {
 /// A word from `pdftotext -tsv`. `top` grows downward, so a superscript sits
 /// slightly above the line and a subscript slightly below it.
 struct Word {
+    left: f64,
     top: f64,
     height: f64,
     text: String,
@@ -237,6 +238,7 @@ fn parse_tsv(raw: &str) -> Vec<Page> {
                     continue;
                 };
                 line.words.push(Word {
+                    left: fields[6].parse::<f64>().unwrap_or(0.0),
                     top,
                     height: fields[9].parse::<f64>().unwrap_or(0.0),
                     text: fields[11..].join("\t"),
@@ -269,16 +271,32 @@ fn reconstruct_pages(pages: Vec<Page>) -> Vec<Vec<String>> {
             if median < body_height * 0.85 && paragraph.top > page.height * 0.6 {
                 continue;
             }
+            // pdftotext sometimes reports a whole page as one block even
+            // though the printed page has several paragraphs. A paragraph
+            // starts with an indented first line, so split on that.
+            let body_left = paragraph
+                .lines
+                .iter()
+                .filter_map(|line| line.words.first().map(|word| word.left))
+                .fold(f64::MAX, f64::min);
             let mut lines: Vec<String> = Vec::new();
             for line in &paragraph.lines {
                 let text = line_text(&line.words);
                 if text.is_empty() {
                     continue;
                 }
+                let indented = line
+                    .words
+                    .first()
+                    .is_some_and(|word| word.left > body_left + 6.0);
                 if starts_with_closing_punctuation(&text) && !lines.is_empty() {
                     if let Some(last) = lines.last_mut() {
                         last.push_str(&text);
                     }
+                } else if indented && !lines.is_empty() {
+                    paragraphs.push(lines.join("\n"));
+                    lines.clear();
+                    lines.push(text);
                 } else {
                     lines.push(text);
                 }
@@ -943,7 +961,12 @@ mod tests {
     use super::*;
 
     fn word(text: &str, top: f64, height: f64) -> Word {
+        placed_word(text, 0.0, top, height)
+    }
+
+    fn placed_word(text: &str, left: f64, top: f64, height: f64) -> Word {
         Word {
+            left,
             top,
             height,
             text: text.to_string(),
@@ -1006,6 +1029,41 @@ mod tests {
             word("世界", 100.0, 13.28),
         ];
         assert_eq!(line_text(&words), "你好世界");
+    }
+
+    #[test]
+    fn tsv_splits_a_page_block_at_indented_paragraph_starts() {
+        let page = Page {
+            height: 842.0,
+            paragraphs: vec![Paragraph {
+                top: 100.0,
+                lines: vec![
+                    Line {
+                        words: vec![placed_word("Welcome.", 70.86, 100.0, 13.28)],
+                    },
+                    Line {
+                        words: vec![placed_word("easy.", 70.86, 113.0, 13.28)],
+                    },
+                    Line {
+                        words: vec![placed_word("To", 82.8, 126.0, 13.28)],
+                    },
+                    Line {
+                        words: vec![placed_word("begin.", 70.86, 139.0, 13.28)],
+                    },
+                ],
+            }],
+        };
+        let pages = reconstruct_pages(vec![page]);
+        assert_eq!(
+            pages,
+            vec![vec![
+                "Welcome.".to_string(),
+                "easy.".to_string(),
+                String::new(),
+                "To".to_string(),
+                "begin.".to_string(),
+            ]]
+        );
     }
 
     #[test]
