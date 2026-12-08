@@ -2254,6 +2254,8 @@ addI18n({
     'audiobooks.synth.regenerate_confirm': '将重新生成全部 {n} 段音频，已有音频会逐段替换。继续？',
     'audiobooks.synth.no_engine': '请先选择合成引擎。',
     'audiobooks.synth.starting': '正在准备生成…',
+    'audiobooks.synth.running': '正在生成…',
+    'audiobooks.synth.other_running': '《{name}》正在生成，完成后才能开始新的生成。',
     'audiobooks.synth.done': '生成完成',
     'audiobooks.synth.cancelled': '已取消',
     'audiobooks.synth.failed': '生成失败：',
@@ -2360,6 +2362,8 @@ addI18n({
     'audiobooks.synth.regenerate_confirm': 'Regenerate all {n} segments? Existing audio is replaced as each segment finishes.',
     'audiobooks.synth.no_engine': 'Choose a synthesis engine first.',
     'audiobooks.synth.starting': 'Preparing…',
+    'audiobooks.synth.running': 'Generating…',
+    'audiobooks.synth.other_running': '“{name}” is still generating; wait for it to finish before starting another run.',
     'audiobooks.synth.done': 'Generation complete',
     'audiobooks.synth.cancelled': 'Cancelled',
     'audiobooks.synth.failed': 'Generation failed: ',
@@ -8002,6 +8006,9 @@ let bookList = [];
 let currentBook = null;
 let bookDraft = null;
 let bookSynthJobId = null;
+// The book that owns the running job. A job keeps running when the editor is
+// closed or another book is opened; its progress must not leak into that book.
+let bookSynthBookId = null;
 
 const cloneBook = (book) => JSON.parse(JSON.stringify(book));
 
@@ -8644,6 +8651,7 @@ function openBook(book) {
   $('bookSynthProgress').hidden = true;
   renderBookChapters();
   renderBookExport();
+  syncBookSynthJobNotice();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -8685,7 +8693,24 @@ function syncBookMeta() {
 // audio in the draft, so the button comes back when anything needs redoing.
 function syncBookSynthButton() {
   const button = $('bookSynthesize');
-  if (!button || !bookDraft || bookSynthJobId) return;
+  if (!button || !bookDraft) return;
+  // A job can outlive the editor it was started from. Keep the button
+  // labelled while it runs instead of leaving whatever the previous book set.
+  if (bookSynthJobId) {
+    button.disabled = true;
+    delete button.dataset.force;
+    if (currentBook && bookSynthBookId !== currentBook.id) {
+      button.textContent = t('audiobooks.synthesize');
+      button.title = t('audiobooks.synth.other_running', {
+        name: bookSynthOtherName(),
+      });
+    } else {
+      button.textContent = t('audiobooks.synth.running');
+      button.title = '';
+    }
+    return;
+  }
+  button.title = '';
   const { total, remaining } = bookSynthCounts(bookDraft);
   if (total === 0) {
     button.textContent = t('audiobooks.synthesize');
@@ -8703,6 +8728,25 @@ function syncBookSynthButton() {
     button.textContent = t('audiobooks.synthesize');
     button.disabled = false;
     delete button.dataset.force;
+  }
+}
+
+function bookSynthOtherName() {
+  const other = bookList.find((book) => book.id === bookSynthBookId);
+  return other ? other.name : '';
+}
+
+// Opening a book while another one is generating would otherwise leave the
+// status line blank and the button silently disabled; say which job is busy.
+function syncBookSynthJobNotice() {
+  const status = $('bookSynthStatus');
+  if (!status || !bookSynthJobId || !currentBook) return;
+  if (bookSynthBookId === currentBook.id) {
+    status.textContent = t('audiobooks.synth.running');
+  } else {
+    status.textContent = t('audiobooks.synth.other_running', {
+      name: bookSynthOtherName(),
+    });
   }
 }
 
@@ -9084,7 +9128,13 @@ async function previewSegment(chapterIndex, index, button) {
 }
 
 async function synthesizeBook(only = [], { force = false } = {}) {
-  if (!currentBook || bookSynthJobId) return;
+  if (!currentBook) return;
+  if (bookSynthJobId) {
+    const name =
+      bookSynthBookId === currentBook.id ? currentBook.name : bookSynthOtherName();
+    toast(t('audiobooks.synth.other_running', { name }), true);
+    return;
+  }
   if (force) {
     const { total } = bookSynthCounts(bookDraft || currentBook);
     const yes = await confirmAction(
@@ -9102,42 +9152,63 @@ async function synthesizeBook(only = [], { force = false } = {}) {
     toast(t('audiobooks.save_failed') + e.message, true);
     return;
   }
+  const jobBookId = currentBook.id;
   const fd = new FormData();
   for (const id of only) fd.append('segment', id);
   if (force) fd.append('force', '1');
   const progress = $('bookSynthProgress');
   const status = $('bookSynthStatus');
+  const showingJob = () => !!currentBook && currentBook.id === jobBookId;
   progress.hidden = false;
   progress.value = 0;
   status.textContent = t('audiobooks.synth.starting');
   $('bookSynthesize').disabled = true;
   try {
     const result = await runJob(
-      `/api/audiobooks/${encodeURIComponent(currentBook.id)}/synthesize`,
+      `/api/audiobooks/${encodeURIComponent(jobBookId)}/synthesize`,
       fd,
       {
         started: ({ id }) => {
           bookSynthJobId = id;
+          bookSynthBookId = jobBookId;
           $('bookSynthCancel').hidden = false;
+          syncBookSynthButton();
         },
-        stage: (e) => { status.textContent = e.message; },
-        progress: (e) => { progress.value = e.value; },
-        segment: (e) => applyBookSegmentDone(e.id, e.duration, e.path),
+        stage: (e) => {
+          if (showingJob()) status.textContent = e.message;
+        },
+        progress: (e) => {
+          if (showingJob()) progress.value = e.value;
+        },
+        segment: (e) => {
+          if (showingJob()) applyBookSegmentDone(e.id, e.duration, e.path);
+        },
       },
     );
-    status.textContent = result.cancelled
-      ? t('audiobooks.synth.cancelled')
-      : t('audiobooks.synth.done');
-    await reloadCurrentBook();
+    if (showingJob()) {
+      status.textContent = result.cancelled
+        ? t('audiobooks.synth.cancelled')
+        : t('audiobooks.synth.done');
+    }
+    // Only refresh the editor when it still shows the book that generated;
+    // another book's unsaved edits must survive the job finishing.
+    if (showingJob()) await reloadCurrentBook();
     await loadAudiobooks();
   } catch (e) {
-    status.textContent = t('audiobooks.synth.failed') + e.message;
+    if (showingJob()) status.textContent = t('audiobooks.synth.failed') + e.message;
     // Pick up the segments saved before the failure so the resume count and
     // the per-segment statuses reflect what is really left.
-    await reloadCurrentBook().catch(() => {});
+    if (showingJob()) await reloadCurrentBook().catch(() => {});
   } finally {
     bookSynthJobId = null;
+    bookSynthBookId = null;
     $('bookSynthCancel').hidden = true;
+    if (!showingJob()) {
+      // The user moved on to another book; this job's progress and status do
+      // not belong there.
+      status.textContent = '';
+      progress.hidden = true;
+    }
     syncBookSynthButton();
   }
 }
