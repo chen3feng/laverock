@@ -17,11 +17,14 @@ function detectLang(ignoreSaved = false) {
 }
 
 // Static markup carries translations in data-i18n / -ph / -title attributes.
+// Setting <html lang> re-styles the whole document, so this runs per dynamic
+// row (hundreds at a time); only touch it when the language really changed.
 function applyI18n(root = document) {
   root.querySelectorAll('[data-i18n]').forEach((el) => { el.innerHTML = t(el.dataset.i18n); });
   root.querySelectorAll('[data-i18n-ph]').forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
   root.querySelectorAll('[data-i18n-title]').forEach((el) => { el.title = t(el.dataset.i18nTitle); });
-  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+  const code = lang === 'zh' ? 'zh-CN' : 'en';
+  if (document.documentElement.lang !== code) document.documentElement.lang = code;
 }
 
 async function setLanguage(next, { persist = true } = {}) {
@@ -37,7 +40,7 @@ async function setLanguage(next, { persist = true } = {}) {
   fillPreset($('hfPreset'), HF_PRESETS);
   fillPreset($('pipPreset'), PIP_PRESETS);
   syncProxyMode();
-  await Promise.all([loadEngines(), loadProfiles(), loadCaptures(), loadSettingsPage(), loadToolsPage(), loadProjects(), loadAudiobooks(), loadEffects()]);
+  await Promise.all([loadEngines(), loadProfiles(), loadCaptures(), loadSettingsPage(), loadToolsPage(), loadProjects(), loadAudiobooks({ rerender: true }), loadEffects()]);
   renderHistory();
   if (currentPage() === 'transcribe') {
     syncTranscribePage();
