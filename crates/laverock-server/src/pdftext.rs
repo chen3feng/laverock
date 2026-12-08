@@ -528,12 +528,7 @@ fn clean_pages(mut pages: Vec<Vec<String>>, skip_front_matter: bool) -> String {
     if skip_front_matter {
         pages = drop_front_matter(pages);
     }
-    let joined = pages
-        .iter()
-        .map(|page| page.join("\n"))
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    dehyphenate(&joined)
+    dehyphenate(&join_pages(&pages))
 }
 
 /// Normalize pages, drop running headers/footers and page numbers, and (when
@@ -554,12 +549,64 @@ fn clean(raw: &str, skip_front_matter: bool, layout: bool) -> String {
     if skip_front_matter {
         pages = drop_front_matter(pages);
     }
+    dehyphenate(&join_pages(&pages))
+}
+
+/// Join cleaned pages into one text and repair paragraph breaks that a page
+/// edge or a layout gap left in the middle of a sentence. A book's text flows
+/// across pages, so a page break is a paragraph break only when the previous
+/// page ended a sentence; otherwise the two halves must stay in one block or
+/// the narration stops mid-sentence.
+fn join_pages(pages: &[Vec<String>]) -> String {
     let joined = pages
         .iter()
         .map(|page| page.join("\n"))
         .collect::<Vec<_>>()
         .join("\n\n");
-    dehyphenate(&joined)
+    repair_mid_sentence_breaks(&joined)
+}
+
+/// Drop a blank line when the line before it does not end a sentence and is
+/// prose: the next block continues that sentence rather than starting a new
+/// paragraph. Headings (all caps, bare numbers) are left alone, and a line
+/// that ends a sentence keeps its paragraph break.
+fn repair_mid_sentence_breaks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut blank = false;
+    let mut previous: Option<&str> = None;
+    for raw in text.lines() {
+        let line = raw.trim_end();
+        if line.trim().is_empty() {
+            blank = true;
+            continue;
+        }
+        if let Some(prev) = previous {
+            out.push('\n');
+            if blank && !continues_sentence(prev, line) {
+                out.push('\n');
+            }
+        }
+        out.push_str(line);
+        previous = Some(line);
+        blank = false;
+    }
+    out
+}
+
+fn continues_sentence(previous: &str, next: &str) -> bool {
+    let previous = previous.trim();
+    let next = next.trim();
+    !previous.is_empty()
+        && is_prose(previous)
+        && is_prose(next)
+        && !crate::booktext::ends_sentence(previous)
+}
+
+/// Prose has lowercase letters or CJK; an all-caps line is a heading or a log
+/// marker and must not be folded into the surrounding paragraph.
+fn is_prose(line: &str) -> bool {
+    line.chars()
+        .any(|c| c.is_lowercase() || crate::booktext::is_cjk(c))
 }
 
 /// `pdftotext` separates pages with a form feed; `pdf-extract` has no page
@@ -1158,5 +1205,69 @@ mod tests {
         let pages = split_pages(text);
         assert_eq!(pages[0], vec!["First paragraph", "", "Second paragraph"]);
         assert_eq!(pages[1], vec!["Next page"]);
+    }
+
+    #[test]
+    fn a_sentence_split_by_a_page_break_stays_one_paragraph() {
+        let pages = vec![
+            vec!["In fact, there were Ares 3 supplies en route to Mars while the Ares".into()],
+            vec!["2 crew were on their way home.".into()],
+        ];
+        assert_eq!(
+            join_pages(&pages),
+            "In fact, there were Ares 3 supplies en route to Mars while the Ares\n2 crew were on their way home."
+        );
+    }
+
+    #[test]
+    fn a_page_break_after_a_sentence_stays_a_paragraph_break() {
+        let pages = vec![
+            vec!["The first paragraph ends here.".into()],
+            vec!["The second paragraph starts here.".into()],
+        ];
+        assert_eq!(
+            join_pages(&pages),
+            "The first paragraph ends here.\n\nThe second paragraph starts here."
+        );
+    }
+
+    #[test]
+    fn a_heading_at_a_page_edge_is_not_joined_to_the_body() {
+        let pages = vec![
+            vec!["LOG ENTRY: SOL 6".into()],
+            vec!["I'm pretty much screwed.".into()],
+        ];
+        assert_eq!(
+            join_pages(&pages),
+            "LOG ENTRY: SOL 6\n\nI'm pretty much screwed."
+        );
+    }
+
+    #[test]
+    fn a_heading_after_an_unfinished_line_is_not_folded_in() {
+        let text =
+            "I stopped in the middle of a sentence\n\nLOG ENTRY: SOL 70\n\nThe next paragraph.";
+        assert_eq!(
+            repair_mid_sentence_breaks(text),
+            "I stopped in the middle of a sentence\n\nLOG ENTRY: SOL 70\n\nThe next paragraph."
+        );
+    }
+
+    #[test]
+    fn a_layout_gap_inside_a_sentence_is_repaired() {
+        let text = "The most important piece of the advance supplies, of course, was the\n\nMAV. The “Mars Ascent Vehicle.”";
+        assert_eq!(
+            repair_mid_sentence_breaks(text),
+            "The most important piece of the advance supplies, of course, was the\nMAV. The “Mars Ascent Vehicle.”"
+        );
+    }
+
+    #[test]
+    fn a_chinese_sentence_split_by_a_page_break_is_rejoined() {
+        let pages = vec![
+            vec!["他站在门口，看着远处的".into()],
+            vec!["群山一言不发。".into()],
+        ];
+        assert_eq!(join_pages(&pages), "他站在门口，看着远处的\n群山一言不发。");
     }
 }
