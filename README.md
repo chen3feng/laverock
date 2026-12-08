@@ -26,9 +26,9 @@ phone remote that joins over your local network.
 - **Speech transcription and live dictation** — transcribe a recording or
   audio file on-device, with text appearing live as you speak; export TXT,
   SRT or VTT, and keep every transcript in history.
-- **Audiobooks** — import a TXT novel, split it into chapters and segments,
-  choose a voice per segment, generate the whole book (resuming where a run
-  stopped), then export WAV, chaptered MP3 or M4B.
+- **Audiobooks** — import a TXT or text-based PDF, split it into chapters and
+  segments, choose a voice per segment, generate the whole book (resuming
+  where a run stopped), then export WAV, chaptered MP3 or M4B.
 - **Subtitles and dubbing** — import audio or video, transcribe it, fix the
   timeline, translate cues, dub them with a chosen voice, mix the dub over
   the source and export SRT/VTT, audio or a finished video.

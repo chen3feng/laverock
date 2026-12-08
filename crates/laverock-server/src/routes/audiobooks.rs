@@ -20,6 +20,7 @@ use crate::{
     audiobooks::{self, Audiobook, Update},
     booktext,
     media::{Ffmpeg, M4bChapter},
+    pdftext,
     reference::is_valid_id,
 };
 
@@ -31,6 +32,10 @@ pub(crate) fn router() -> Router<AppState> {
             post(parse_text).layer(DefaultBodyLimit::max(
                 booktext::MAX_TEXT_BYTES + 1024 * 1024,
             )),
+        )
+        .route(
+            "/api/audiobooks/import",
+            post(import_book).layer(DefaultBodyLimit::max(pdftext::MAX_PDF_BYTES)),
         )
         .route(
             "/api/audiobooks/{id}",
@@ -91,6 +96,61 @@ async fn parse_text(Json(body): Json<ParseText>) -> Result<Json<booktext::Parsed
         &body.title,
         body.skip_front_matter,
     )))
+}
+
+/// `POST /api/audiobooks/import` — multipart `file` (a text-based PDF) and an
+/// optional `skip_front_matter` flag. Returns the same parsed-book shape as
+/// `/parse`, so the editor can share its import path. EPUB can use the same
+/// endpoint once it has an extractor.
+async fn import_book(mut multipart: Multipart) -> Result<Json<booktext::ParsedBook>, ApiError> {
+    let mut filename = String::new();
+    let mut bytes: Option<axum::body::Bytes> = None;
+    let mut skip_front_matter = false;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError::bad_request(format!("malformed multipart: {e}")))?
+    {
+        match field.name() {
+            Some("file") => {
+                filename = field.file_name().unwrap_or_default().to_string();
+                bytes = Some(
+                    field
+                        .bytes()
+                        .await
+                        .map_err(|e| ApiError::bad_request(format!("bad file field: {e}")))?,
+                );
+            }
+            Some("skip_front_matter") => {
+                let raw = field.text().await.map_err(|e| {
+                    ApiError::bad_request(format!("bad skip_front_matter field: {e}"))
+                })?;
+                skip_front_matter = matches!(raw.trim(), "1" | "true" | "yes");
+            }
+            _ => {}
+        }
+    }
+    let bytes = bytes.ok_or_else(|| ApiError::bad_request("missing file"))?;
+    let path = std::path::Path::new(&filename);
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if extension != "pdf" {
+        return Err(ApiError::bad_request(
+            "only text-based PDF files can be imported here",
+        ));
+    }
+    let title = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    let text = pdftext::extract(&bytes, skip_front_matter).map_err(|error| match error {
+        pdftext::ExtractError::NoText => user_error(i18n::Key::AudiobookImportPdfNoText),
+        pdftext::ExtractError::Unreadable => user_error(i18n::Key::AudiobookImportPdfUnreadable),
+    })?;
+    Ok(Json(booktext::parse(&text, title, skip_front_matter)))
 }
 
 async fn get_book(

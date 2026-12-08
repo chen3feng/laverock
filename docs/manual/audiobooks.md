@@ -3,28 +3,35 @@
 English | [中文](audiobooks.zh-CN.md) · [← User manual](index.md)
 
 **Audiobooks** (e-book narration) turns a long text into a narrated book.
-Import a TXT file (or build one by hand), organize it into chapters and
-segments, choose a voice per segment, generate the whole book, and export it
-as WAV, MP3, chaptered MP3 or M4B. This is the page for novels and long-form reading; for a short
-clip use [Synthesize](synthesize.md).
+Import a TXT or text-based PDF (or build one by hand), organize it into
+chapters and segments, choose a voice per segment, generate the whole book,
+and export it as WAV, MP3, chaptered MP3 or M4B. This is the page for novels
+and long-form reading; for a short clip use [Synthesize](synthesize.md).
 
 ## Creating a book
 
-### Import a TXT file
+### Import a book
 
-Press **Import TXT** and choose a local `.txt` file. The importer:
+Press **Import book** and choose a local `.txt` or `.pdf` file. The importer:
 
 - Starts a new chapter at recognizable headings such as `第一章`, `Chapter
-  12`, `序章` or `Prologue`.
+  12`, `序章`, `Prologue`, `PART I` or `1 HOW TO BUILD A UNIVERSE`.
 - Treats blank lines as paragraph breaks.
-- Rejoins hard-wrapped lines, so a text wrapped at ~100 columns does not
-  become one segment per printed line.
+- Rejoins hard-wrapped lines and words split by a hyphen at the line end.
+- Drops page numbers, running headers/footers that repeat across pages, and
+  footnotes, including paragraphs set in a smaller font at the page bottom.
+- Keeps superscripts (`10^-43`, `km^3`) and removes the footnote reference
+  marks (`*`, small numbers) attached to the body text.
 - Cuts very long paragraphs at sentence boundaries into manageable segments.
 
-**Skip table of contents and title page** drops a printed TOC and title page
-so narration starts with the first real chapter. Text files up to 32 MB are
-accepted. EPUB and PDF are not imported directly yet; extract their text
-first.
+PDF import handles text-based PDFs only; a scanned book needs OCR first.
+When poppler's `pdftotext` is installed it is used for extraction; its word
+positions and font sizes give the best layout, superscript and footnote
+handling. Otherwise a built-in Rust extractor runs, so no extra tools are
+required, but footnotes and complex layouts are handled less reliably. **Skip table of contents and title page** drops a
+printed TOC and title page so narration starts with the first real chapter.
+Text files up to 32 MB and PDFs up to 64 MB are accepted. EPUB is not
+supported yet.
 
 ### Start from scratch
 

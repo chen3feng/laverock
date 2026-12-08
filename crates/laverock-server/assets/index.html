@@ -1099,7 +1099,7 @@
         <div class="page-head" style="display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap">
           <div><h1 data-i18n="audiobooks.title">有声书</h1><p class="sub" data-i18n="audiobooks.sub">按章节组织长文本，逐段指定声音，整本导出 WAV 或带章节标记的 MP3。</p></div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="ghost" id="importBookBtn" type="button" data-i18n="audiobooks.import">导入 TXT</button>
+            <button class="ghost" id="importBookBtn" type="button" data-i18n="audiobooks.import">导入书籍</button>
             <button id="newBookBtn" type="button" data-i18n="audiobooks.new">＋ 新建有声书</button>
           </div>
         </div>
@@ -2200,15 +2200,16 @@ addI18n({
   zh: {
     'nav.audiobooks': '有声书',
     'audiobooks.title': '有声书',
-    'audiobooks.sub': '导入 TXT 或手动编辑，按章节组织长文本，逐段指定声音，整本导出 WAV、MP3 或 M4B。',
+    'audiobooks.sub': '导入 TXT/PDF 或手动编辑，按章节组织长文本，逐段指定声音，整本导出 WAV、MP3 或 M4B。',
     'audiobooks.new': '＋ 新建有声书',
-    'audiobooks.import': '导入 TXT',
-    'audiobooks.import.title': '导入文本',
-    'audiobooks.import.hint': '选择本地 TXT 文件。会自动识别「第一章」「Chapter 12」「序章」等标题分章；空行分隔段落，硬换行的正文会先合并成段落，再在句末拆分成语音片段。',
-    'audiobooks.import.file': '文本文件（.txt）',
+    'audiobooks.import': '导入书籍',
+    'audiobooks.import.title': '导入书籍',
+    'audiobooks.import.hint': '选择本地 TXT 或文本型 PDF（扫描件没有文字层，无法导入）。会自动识别「第一章」「Chapter 12」「1 HOW TO BUILD A UNIVERSE」「PART I」等标题分章；空行分隔段落，硬换行的正文会先合并成段落，再在句末拆分成语音片段。',
+    'audiobooks.import.file': '书籍文件（.txt、文本型 PDF）',
     'audiobooks.import.skip_front': '跳过目录和标题页',
     'audiobooks.import.run': '导入',
     'audiobooks.import.need_file': '请选择一个文件。',
+    'audiobooks.import.unsupported': '只支持 TXT 和文本型 PDF 文件。',
     'audiobooks.import.empty_file': '文件里没有可导入的文字。',
     'audiobooks.import.no_chapters': '没有识别到可导入的段落。',
     'audiobooks.import.done': '已导入 {chapters} 章、{segments} 段。',
@@ -2305,15 +2306,16 @@ addI18n({
   en: {
     'nav.audiobooks': 'Audiobooks',
     'audiobooks.title': 'Audiobooks',
-    'audiobooks.sub': 'Import a TXT file or edit by hand, organize long text into chapters, choose a voice per segment, and export the whole book as WAV, MP3 or M4B.',
+    'audiobooks.sub': 'Import a TXT or text-based PDF, or edit by hand, organize long text into chapters, choose a voice per segment, and export the whole book as WAV, MP3 or M4B.',
     'audiobooks.new': '+ New audiobook',
-    'audiobooks.import': 'Import TXT',
-    'audiobooks.import.title': 'Import text',
-    'audiobooks.import.hint': 'Choose a local TXT file. Headings such as “Chapter 12”, “第一章” or “Prologue” start new chapters. Blank lines separate paragraphs; hard-wrapped lines are rejoined, then cut into speech segments at sentence ends.',
-    'audiobooks.import.file': 'Text file (.txt)',
+    'audiobooks.import': 'Import book',
+    'audiobooks.import.title': 'Import book',
+    'audiobooks.import.hint': 'Choose a local TXT or text-based PDF (scanned pages have no text layer and cannot be imported). Headings such as “Chapter 12”, “第一章”, “1 HOW TO BUILD A UNIVERSE” or “PART I” start new chapters. Blank lines separate paragraphs; hard-wrapped lines are rejoined, then cut into speech segments at sentence ends.',
+    'audiobooks.import.file': 'Book file (.txt, text-based PDF)',
     'audiobooks.import.skip_front': 'Skip table of contents and title page',
     'audiobooks.import.run': 'Import',
     'audiobooks.import.need_file': 'Choose a file first.',
+    'audiobooks.import.unsupported': 'Only TXT and text-based PDF files are supported.',
     'audiobooks.import.empty_file': 'The file has no text to import.',
     'audiobooks.import.no_chapters': 'No importable paragraphs were found.',
     'audiobooks.import.done': 'Imported {chapters} chapters and {segments} segments.',
@@ -9413,18 +9415,34 @@ async function readTextFile(file) {
   }
 }
 
-async function parseBookText(file, skipFrontMatter) {
-  const text = await readTextFile(file);
-  if (!text.trim()) throw new Error(t('audiobooks.import.empty_file'));
-  const title = file.name
+function bookFileTitle(file) {
+  return file.name
     .replace(/\.[^.]+$/, '')
     .replace(/[_\-\s]*(全文|全本|完本|精校版)$/, '')
     .trim();
-  const parsed = await api('/api/audiobooks/parse', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, title, skip_front_matter: !!skipFrontMatter }),
-  });
+}
+
+async function parseBookFile(file, skipFrontMatter) {
+  const title = bookFileTitle(file);
+  let parsed;
+  if (/\.pdf$/i.test(file.name)) {
+    // PDF text extraction runs on the server: poppler when installed,
+    // otherwise the built-in Rust extractor.
+    const fd = new FormData();
+    fd.append('file', file);
+    if (skipFrontMatter) fd.append('skip_front_matter', '1');
+    parsed = await api('/api/audiobooks/import', { method: 'POST', body: fd });
+  } else if (/\.txt$/i.test(file.name)) {
+    const text = await readTextFile(file);
+    if (!text.trim()) throw new Error(t('audiobooks.import.empty_file'));
+    parsed = await api('/api/audiobooks/parse', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, title, skip_front_matter: !!skipFrontMatter }),
+    });
+  } else {
+    throw new Error(t('audiobooks.import.unsupported'));
+  }
   if (!parsed.chapters || !parsed.chapters.length) {
     throw new Error(t('audiobooks.import.no_chapters'));
   }
@@ -9445,7 +9463,7 @@ async function pickBookFile() {
     message: t('audiobooks.import.hint'),
     okText: t('audiobooks.import.run'),
     fields: [
-      { type: 'file', name: 'file', accept: '.txt,text/plain', label: t('audiobooks.import.file') },
+      { type: 'file', name: 'file', accept: '.txt,.pdf,text/plain,application/pdf', label: t('audiobooks.import.file') },
       {
         type: 'checkbox',
         name: 'skip_front_matter',
@@ -9468,7 +9486,7 @@ async function importNewBook() {
   const button = $('importBookBtn');
   button.disabled = true;
   try {
-    const parsed = await parseBookText(picked.file, picked.skip_front_matter);
+    const parsed = await parseBookFile(picked.file, picked.skip_front_matter);
     const name = parsed.title || t('audiobooks.default_name');
     const book = await api('/api/audiobooks', {
       method: 'POST',

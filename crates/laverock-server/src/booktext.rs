@@ -293,7 +293,7 @@ fn join_text(out: &mut String, line: &str) {
     }
 }
 
-fn is_cjk(c: char) -> bool {
+pub(crate) fn is_cjk(c: char) -> bool {
     matches!(
         c as u32,
         0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF
@@ -302,13 +302,36 @@ fn is_cjk(c: char) -> bool {
 
 /// A line that starts a new chapter. The whole trimmed line becomes the
 /// chapter title.
-fn chapter_heading(line: &str) -> Option<String> {
+pub(crate) fn chapter_heading(line: &str) -> Option<String> {
+    let line = line.trim();
     if line.chars().count() > MAX_HEADING_CHARS {
         return None;
     }
-    let recognized =
-        chinese_numbered_heading(line) || special_heading(line) || english_heading(line);
-    recognized.then(|| line.to_string())
+    let recognized = chinese_numbered_heading(line)
+        || special_heading(line)
+        || english_heading(line)
+        || numbered_title_heading(line);
+    recognized.then(|| collapse_heading_spaces(line))
+}
+
+/// PDF extraction often leaves a wide gap between a chapter number and its
+/// title ("PART I       LOST IN THE COSMOS"). Collapse runs of ASCII spaces
+/// for display; a single ideographic space in Chinese headings is kept.
+fn collapse_heading_spaces(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut in_space = false;
+    for c in line.trim().chars() {
+        if c == ' ' || c == '\t' {
+            if !in_space {
+                out.push(' ');
+            }
+            in_space = true;
+        } else {
+            out.push(c);
+            in_space = false;
+        }
+    }
+    out
 }
 
 /// "第一章", "第 12 回", "第001章 初见" and similar.
@@ -428,6 +451,39 @@ fn english_heading(line: &str) -> bool {
                     .is_some_and(|c| c.is_whitespace() || ":.-—".contains(c))
             })
     })
+}
+
+/// "1   HOW TO BUILD A UNIVERSE", "12. THE RETURN" — a chapter number
+/// followed by an uppercase title, as many print books and PDFs set it.
+///
+/// The uppercase title is what separates a heading from a footnote or a
+/// body line that merely starts with a number ("1 The notable exception…",
+/// "1,000 miles an hour…").
+fn numbered_title_heading(line: &str) -> bool {
+    let mut parts = line.splitn(2, char::is_whitespace);
+    let number = parts
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(['.', '、', ':', '：']);
+    if number.is_empty() || number.len() > 3 || !number.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    if number.parse::<u32>().is_err() {
+        return false;
+    }
+    let title = parts.next().unwrap_or("").trim();
+    let title = title.trim_start_matches(|c: char| c.is_whitespace() || ".、:：-—–".contains(c));
+    if title.chars().count() > MAX_HEADING_CHARS
+        || title.chars().any(|c| matches!(c, '。' | '，' | ';' | '；'))
+    {
+        return false;
+    }
+    let letters: Vec<char> = title.chars().filter(|c| c.is_alphabetic()).collect();
+    if letters.len() < 3 {
+        return false;
+    }
+    let uppercase = letters.iter().filter(|c| c.is_uppercase()).count();
+    uppercase * 10 >= letters.len() * 7
 }
 
 /// One line may hold several sentences. Keep short lines whole; cut long
@@ -568,6 +624,37 @@ mod tests {
         }
         assert!(chapter_heading("第一章的内容其实很长，并不是标题").is_none());
         assert!(chapter_heading("chapter books are fun to read").is_none());
+    }
+
+    #[test]
+    fn recognizes_numbered_uppercase_headings() {
+        for heading in [
+            "1   HOW TO BUILD A UNIVERSE",
+            "4    THE MEASURE OF THINGS",
+            "12. THE RETURN",
+            "3: THE LONG NIGHT",
+            "13 BANG!",
+        ] {
+            assert!(
+                chapter_heading(heading).is_some(),
+                "{heading} should be a heading"
+            );
+        }
+        for line in [
+            "1 The notable exception being the Tyrannosaurus rex.",
+            "1,000 miles an hour at the equator",
+            "1984",
+            "1 lowercase title",
+        ] {
+            assert!(
+                chapter_heading(line).is_none(),
+                "{line} should not be a heading"
+            );
+        }
+        assert_eq!(
+            chapter_heading("1   HOW TO BUILD A UNIVERSE").as_deref(),
+            Some("1 HOW TO BUILD A UNIVERSE")
+        );
     }
 
     #[test]

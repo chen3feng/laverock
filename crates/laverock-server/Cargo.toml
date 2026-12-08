@@ -34,6 +34,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 # updater plugin instead; both read the same latest.json.
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
 semver = "1"
+pdf-extract = "0.12.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

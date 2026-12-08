@@ -31,6 +31,7 @@ mod media;
 mod models;
 mod openai_compat;
 mod params;
+mod pdftext;
 mod presets;
 mod profiles;
 mod projects;
