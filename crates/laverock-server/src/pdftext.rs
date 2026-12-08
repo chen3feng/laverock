@@ -12,7 +12,7 @@
 //! chapter headings and splits paragraphs into speech segments.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     process::Command,
     time::{SystemTime, UNIX_EPOCH},
@@ -146,12 +146,43 @@ fn temp_pdf_path() -> PathBuf {
 struct Word {
     left: f64,
     top: f64,
+    width: f64,
     height: f64,
     text: String,
 }
 
 struct Line {
     words: Vec<Word>,
+}
+
+impl Line {
+    fn left(&self) -> f64 {
+        self.words.first().map(|word| word.left).unwrap_or(0.0)
+    }
+
+    fn right(&self) -> f64 {
+        self.words
+            .iter()
+            .map(|word| word.left + word.width)
+            .fold(f64::MIN, f64::max)
+    }
+
+    fn top(&self) -> f64 {
+        self.words
+            .iter()
+            .map(|word| word.top)
+            .fold(f64::MAX, f64::min)
+    }
+
+    fn height(&self) -> f64 {
+        median(
+            &self
+                .words
+                .iter()
+                .map(|word| word.height)
+                .collect::<Vec<_>>(),
+        )
+    }
 }
 
 struct Paragraph {
@@ -240,6 +271,7 @@ fn parse_tsv(raw: &str) -> Vec<Page> {
                 line.words.push(Word {
                     left: fields[6].parse::<f64>().unwrap_or(0.0),
                     top,
+                    width: fields[8].parse::<f64>().unwrap_or(0.0),
                     height: fields[9].parse::<f64>().unwrap_or(0.0),
                     text: fields[11..].join("\t"),
                 });
@@ -250,62 +282,102 @@ fn parse_tsv(raw: &str) -> Vec<Page> {
     pages
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Column {
+    Left,
+    Right,
+    Full,
+}
+
 /// Turn TSV pages into cleaned page lines. Paragraphs in a smaller font at
 /// the bottom of a page are footnotes and are dropped; superscripts are
-/// marked with `^`, footnote reference marks disappear.
+/// marked with `^`, footnote reference marks disappear. Lines are reordered
+/// by column so a two-column paper is read down one column and then the
+/// next instead of alternating between them.
 fn reconstruct_pages(pages: Vec<Page>) -> Vec<Vec<String>> {
     let body_height = body_height(&pages);
-    let mut out = Vec::new();
-    for page in pages {
-        let mut paragraphs: Vec<String> = Vec::new();
+    // A running header or footer repeated across pages must be dropped before
+    // column ordering. Otherwise it is swept into the column next to it and
+    // lands in the middle of the page, where the page-edge cleaners no longer
+    // see it.
+    let mut margin_counts: HashMap<String, usize> = HashMap::new();
+    for page in &pages {
+        let mut seen = HashSet::new();
         for paragraph in &page.paragraphs {
-            let heights: Vec<f64> = paragraph
-                .lines
-                .iter()
-                .flat_map(|line| line.words.iter().map(|word| word.height))
-                .collect();
-            if heights.is_empty() {
+            if is_footnote_paragraph(paragraph, page.height, body_height) {
                 continue;
             }
-            let median = median(&heights);
-            if median < body_height * 0.85 && paragraph.top > page.height * 0.6 {
-                continue;
-            }
-            // pdftotext sometimes reports a whole page as one block even
-            // though the printed page has several paragraphs. A paragraph
-            // starts with an indented first line, so split on that.
-            let body_left = paragraph
-                .lines
-                .iter()
-                .filter_map(|line| line.words.first().map(|word| word.left))
-                .fold(f64::MAX, f64::min);
-            let mut lines: Vec<String> = Vec::new();
             for line in &paragraph.lines {
-                let text = line_text(&line.words);
-                if text.is_empty() {
+                if line.words.is_empty() || !in_margin(line, page.height) {
                     continue;
                 }
-                let indented = line
-                    .words
-                    .first()
-                    .is_some_and(|word| word.left > body_left + 6.0);
-                if starts_with_closing_punctuation(&text) && !lines.is_empty() {
-                    if let Some(last) = lines.last_mut() {
-                        last.push_str(&text);
-                    }
-                } else if indented && !lines.is_empty() {
-                    paragraphs.push(lines.join("\n"));
-                    lines.clear();
-                    lines.push(text);
-                } else {
-                    lines.push(text);
+                let text = normalize_line(&line_text(&line.words));
+                if !text.is_empty() && seen.insert(text.clone()) {
+                    *margin_counts.entry(text).or_insert(0) += 1;
                 }
             }
-            if !lines.is_empty() {
-                paragraphs.push(lines.join("\n"));
+        }
+    }
+    let page_count = pages.len();
+    // Headers and footers often alternate between odd and even pages, so the
+    // same text may appear on only half the pages. A quarter of the pages is
+    // enough to mark it as running text, not content.
+    let is_repeated = |text: &str| {
+        let text = normalize_line(text);
+        margin_counts
+            .get(&text)
+            .is_some_and(|count| *count >= 3 && count * 4 >= page_count)
+    };
+
+    let mut out = Vec::new();
+    for page in pages {
+        let mut groups: Vec<Vec<&Line>> = Vec::new();
+        for paragraph in &page.paragraphs {
+            if is_footnote_paragraph(paragraph, page.height, body_height) {
+                continue;
+            }
+            let kept: Vec<&Line> = paragraph
+                .lines
+                .iter()
+                .filter(|line| {
+                    if line.words.is_empty() {
+                        return false;
+                    }
+                    if !in_margin(line, page.height) {
+                        return true;
+                    }
+                    let text = normalize_line(&line_text(&line.words));
+                    !is_page_number(&text) && !is_repeated(&text)
+                })
+                .collect();
+            if !kept.is_empty() {
+                groups.push(kept);
             }
         }
-        let paragraphs = merge_split_headings(paragraphs);
+        let lines: Vec<&Line> = groups.iter().flatten().copied().collect();
+        if lines.is_empty() {
+            continue;
+        }
+        // A contents page is a table of aligned rows; reordering its columns
+        // would split "27  Ice Time" into unrelated blocks. Keep row order so
+        // the page still reads as a table of contents and gets dropped.
+        let is_toc_page = lines
+            .iter()
+            .any(|line| is_toc_marker(&line_text(&line.words)));
+        let gutter = if is_toc_page {
+            None
+        } else {
+            find_gutter(&lines)
+        };
+        // A single-column page keeps the extractor's paragraph grouping and
+        // splits at indented first lines; only a real two-column page is
+        // reordered.
+        let paragraphs = match gutter {
+            Some(gutter) => {
+                merge_split_headings(group_paragraphs(&order_lines(lines, Some(gutter))))
+            }
+            None => merge_split_headings(single_column_paragraphs(&groups)),
+        };
         let mut page_lines: Vec<String> = Vec::new();
         for (index, paragraph) in paragraphs.into_iter().enumerate() {
             if index > 0 {
@@ -320,6 +392,323 @@ fn reconstruct_pages(pages: Vec<Page>) -> Vec<Vec<String>> {
     out
 }
 
+/// Paragraphs on a single-column page. `pdftotext` sometimes reports a whole
+/// page as one block even though the printed page has several paragraphs, so
+/// an indented first line starts a new one.
+fn single_column_paragraphs(groups: &[Vec<&Line>]) -> Vec<String> {
+    let mut paragraphs = Vec::new();
+    for lines in groups {
+        let body_left = lines
+            .iter()
+            .map(|line| line.left())
+            .fold(f64::MAX, f64::min);
+        let mut current: Vec<String> = Vec::new();
+        for line in lines {
+            let text = line_text(&line.words);
+            if text.is_empty() {
+                continue;
+            }
+            let indented = line.left() > body_left + 6.0;
+            if starts_with_closing_punctuation(&text) && !current.is_empty() {
+                if let Some(last) = current.last_mut() {
+                    last.push_str(&text);
+                }
+            } else if indented && !current.is_empty() {
+                paragraphs.push(current.join("\n"));
+                current.clear();
+                current.push(text);
+            } else {
+                current.push(text);
+            }
+        }
+        if !current.is_empty() {
+            paragraphs.push(current.join("\n"));
+        }
+    }
+    paragraphs
+}
+
+fn is_footnote_paragraph(paragraph: &Paragraph, page_height: f64, body_height: f64) -> bool {
+    let heights: Vec<f64> = paragraph
+        .lines
+        .iter()
+        .flat_map(|line| line.words.iter().map(|word| word.height))
+        .collect();
+    !heights.is_empty()
+        && median(&heights) < body_height * 0.85
+        && paragraph.top > page_height * 0.6
+}
+
+/// The top and bottom strips of a page where running headers, footers and
+/// page numbers live. The thresholds are deliberately tight: body text often
+/// reaches close to the bottom margin.
+fn in_margin(line: &Line, page_height: f64) -> bool {
+    let top = line.top();
+    top < page_height * 0.06 || top > page_height * 0.95
+}
+
+/// Find the x position where the left column ends and the right column
+/// begins. A gutter is a range of x positions covered by much less text than
+/// the page's densest column: full-width titles, abstracts and tables cross
+/// it, but only for a small part of the page. Comparing against the densest
+/// column rather than the page height keeps this working for sparse pages too.
+fn find_gutter(lines: &[&Line]) -> Option<f64> {
+    let min_left = lines
+        .iter()
+        .map(|line| line.left())
+        .fold(f64::MAX, f64::min);
+    let max_right = lines
+        .iter()
+        .map(|line| line.right())
+        .fold(f64::MIN, f64::max);
+    if max_right - min_left < 240.0 {
+        return None;
+    }
+    let start = min_left + 20.0;
+    let end = max_right - 20.0;
+    if end <= start {
+        return None;
+    }
+    let mut samples: Vec<(f64, f64)> = Vec::new();
+    let mut max_coverage: f64 = 0.0;
+    let mut x = start;
+    while x <= end {
+        let coverage = vertical_coverage(lines, x);
+        max_coverage = max_coverage.max(coverage);
+        samples.push((x, coverage));
+        x += 1.0;
+    }
+    let threshold = max_coverage * 0.55;
+
+    // A low run is a gutter candidate. Prefer the run covered by the least
+    // text: a figure's internal whitespace may be wider than the real gutter
+    // but is crossed by more of the surrounding text.
+    let mut best: Option<(f64, f64, f64)> = None;
+    let mut run_start: Option<f64> = None;
+    let consider = |run: f64, x: f64, best: &mut Option<(f64, f64, f64)>| {
+        if x - run < 6.0 {
+            return;
+        }
+        let left = lines.iter().filter(|line| line.right() <= x).count();
+        let right = lines.iter().filter(|line| line.left() >= run).count();
+        if left < 3 || right < 3 {
+            return;
+        }
+        let coverage = vertical_coverage(lines, (run + x) / 2.0);
+        let replace = match *best {
+            None => true,
+            Some((best_start, best_end, best_coverage)) => {
+                coverage < best_coverage
+                    || (coverage == best_coverage && x - run > best_end - best_start)
+            }
+        };
+        if replace {
+            *best = Some((run, x, coverage));
+        }
+    };
+    for (x, coverage) in samples {
+        if coverage < threshold {
+            run_start.get_or_insert(x);
+        } else if let Some(run) = run_start.take() {
+            consider(run, x, &mut best);
+        }
+    }
+    if let Some(run) = run_start {
+        consider(run, end, &mut best);
+    }
+    let (run_start, _, _) = best?;
+    // Return the left column's right edge, not the start of the low run: the
+    // run can begin a little before it because of sampling.
+    Some(
+        lines
+            .iter()
+            .filter(|line| line.right() <= run_start)
+            .map(|line| line.right())
+            .fold(f64::MIN, f64::max),
+    )
+}
+
+/// Length of the page covered by lines that cross `x`.
+fn vertical_coverage(lines: &[&Line], x: f64) -> f64 {
+    let mut intervals: Vec<(f64, f64)> = lines
+        .iter()
+        .filter(|line| line.left() <= x && x <= line.right())
+        .map(|line| (line.top(), line.top() + line.height()))
+        .collect();
+    intervals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut covered = 0.0;
+    let mut current: Option<(f64, f64)> = None;
+    for (start, end) in intervals {
+        match current {
+            None => current = Some((start, end)),
+            Some((current_start, current_end)) if start <= current_end => {
+                current = Some((current_start, current_end.max(end)));
+            }
+            Some((current_start, current_end)) => {
+                covered += current_end - current_start;
+                current = Some((start, end));
+            }
+        }
+    }
+    if let Some((start, end)) = current {
+        covered += end - start;
+    }
+    covered
+}
+
+/// Sort lines into reading order: full-width lines separate horizontal bands;
+/// inside a band the left column is read before the right column.
+fn order_lines(lines: Vec<&Line>, gutter: Option<f64>) -> Vec<(Column, &Line)> {
+    let mut sorted = lines;
+    sorted.sort_by(|a, b| {
+        a.top()
+            .partial_cmp(&b.top())
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(
+                a.left()
+                    .partial_cmp(&b.left())
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+    });
+    let Some(gutter) = gutter else {
+        // A single-column page: treat every line as the left column so an
+        // indented first line still starts a paragraph.
+        return sorted
+            .into_iter()
+            .map(|line| (Column::Left, line))
+            .collect();
+    };
+    let mut out = Vec::new();
+    let mut band = Vec::new();
+    for line in sorted {
+        let column = if line.left() < gutter && line.right() > gutter {
+            Column::Full
+        } else if line.right() <= gutter {
+            Column::Left
+        } else {
+            Column::Right
+        };
+        if column == Column::Full {
+            flush_band(&mut band, &mut out);
+            out.push((Column::Full, line));
+        } else {
+            band.push((column, line));
+        }
+    }
+    flush_band(&mut band, &mut out);
+    out
+}
+
+fn flush_band<'a>(band: &mut Vec<(Column, &'a Line)>, out: &mut Vec<(Column, &'a Line)>) {
+    if band.is_empty() {
+        return;
+    }
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for (column, line) in band.drain(..) {
+        if column == Column::Right {
+            right.push(line);
+        } else {
+            left.push(line);
+        }
+    }
+    sort_by_position(&mut left);
+    sort_by_position(&mut right);
+    out.extend(left.into_iter().map(|line| (Column::Left, line)));
+    out.extend(right.into_iter().map(|line| (Column::Right, line)));
+}
+
+fn sort_by_position(lines: &mut [&Line]) {
+    lines.sort_by(|a, b| {
+        a.top()
+            .partial_cmp(&b.top())
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(
+                a.left()
+                    .partial_cmp(&b.left())
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+    });
+}
+
+/// Group ordered lines into paragraphs. A new paragraph starts at a column
+/// change, a wider-than-normal vertical gap, or an indented first line.
+fn group_paragraphs(ordered: &[(Column, &Line)]) -> Vec<String> {
+    let mut lefts = [f64::MAX; 2];
+    for (column, line) in ordered {
+        match column {
+            Column::Left => lefts[0] = lefts[0].min(line.left()),
+            Column::Right => lefts[1] = lefts[1].min(line.left()),
+            Column::Full => {}
+        }
+    }
+    let mut gaps = Vec::new();
+    let mut previous: Option<(Column, &Line)> = None;
+    for (column, line) in ordered {
+        if let Some((previous_column, previous_line)) = previous {
+            if previous_column == *column {
+                let gap = line.top() - previous_line.top();
+                if gap > 0.0 && gap < 60.0 {
+                    gaps.push(gap);
+                }
+            }
+        }
+        previous = Some((*column, line));
+    }
+    let normal_gap = if gaps.is_empty() { 0.0 } else { median(&gaps) };
+    let gap_limit = normal_gap * 1.45;
+
+    let mut paragraphs = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    let mut previous: Option<(Column, &Line)> = None;
+    for (column, line) in ordered {
+        let text = line_text(&line.words);
+        if text.is_empty() {
+            continue;
+        }
+        let mut new_paragraph = current.is_empty();
+        if let Some((previous_column, previous_line)) = previous {
+            if previous_column != *column {
+                new_paragraph = true;
+            } else {
+                let gap = line.top() - previous_line.top();
+                if gap_limit > 0.0 && gap > gap_limit {
+                    new_paragraph = true;
+                }
+                if !matches!(column, Column::Full) {
+                    let base = match column {
+                        Column::Left => lefts[0],
+                        Column::Right => lefts[1],
+                        Column::Full => line.left(),
+                    };
+                    if line.left() > base + 6.0 {
+                        new_paragraph = true;
+                    }
+                }
+                if (line.height() - previous_line.height()).abs() > 2.0 {
+                    new_paragraph = true;
+                }
+            }
+        }
+        if new_paragraph && !current.is_empty() {
+            paragraphs.push(current.join("\n"));
+            current.clear();
+        }
+        if starts_with_closing_punctuation(&text) && !current.is_empty() {
+            if let Some(last) = current.last_mut() {
+                last.push_str(&text);
+            }
+        } else {
+            current.push(text);
+        }
+        previous = Some((*column, line));
+    }
+    if !current.is_empty() {
+        paragraphs.push(current.join("\n"));
+    }
+    paragraphs
+}
+
 /// Some PDFs put a chapter number and its title in separate columns, so TSV
 /// reports "28" and "THE MYSTERIOUS BIPED" as separate paragraphs. Join them
 /// when the number is alone and the next paragraph is an uppercase title.
@@ -329,9 +718,20 @@ fn merge_split_headings(paragraphs: Vec<String>) -> Vec<String> {
     while let Some(paragraph) = iter.next() {
         if is_chapter_number(&paragraph) {
             if let Some(next) = iter.peek() {
-                if is_uppercase_title(next) {
+                let merged = format!("{} {}", paragraph.trim(), next.trim());
+                if is_uppercase_title(next)
+                    || (next.chars().count() <= 80
+                        && crate::booktext::chapter_heading(&merged).is_some())
+                {
                     let next = iter.next().expect("peeked paragraph");
                     out.push(format!("{} {}", paragraph.trim(), next.trim()));
+                    continue;
+                }
+                // The next line is already a heading on its own ("1" then
+                // "Introduction"). Keep it recognizable and drop the section
+                // number instead of producing a line that is no heading.
+                if next.chars().count() <= 80 && crate::booktext::chapter_heading(next).is_some() {
+                    out.push(iter.next().expect("peeked paragraph"));
                     continue;
                 }
             }
@@ -359,6 +759,15 @@ fn is_uppercase_title(text: &str) -> bool {
     }
     let letters: Vec<char> = text.chars().filter(|c| c.is_alphabetic()).collect();
     if letters.len() < 3 {
+        return false;
+    }
+    if !text.split_whitespace().any(|word| {
+        let word = word.trim_matches(|c: char| !c.is_alphabetic());
+        word.chars().filter(|c| c.is_alphabetic()).count() >= 3
+            && word
+                .chars()
+                .all(|c| c.is_alphabetic() || matches!(c, '-' | '’' | '\''))
+    }) {
         return false;
     }
     let uppercase = letters.iter().filter(|c| c.is_uppercase()).count();
@@ -965,9 +1374,14 @@ mod tests {
     }
 
     fn placed_word(text: &str, left: f64, top: f64, height: f64) -> Word {
+        boxed_word(text, left, top, 0.0, height)
+    }
+
+    fn boxed_word(text: &str, left: f64, top: f64, width: f64, height: f64) -> Word {
         Word {
             left,
             top,
+            width,
             height,
             text: text.to_string(),
         }
@@ -1064,6 +1478,138 @@ mod tests {
                 "begin.".to_string(),
             ]]
         );
+    }
+
+    #[test]
+    fn tsv_reads_columns_one_after_the_other() {
+        let words = |text: &str, left: f64, top: f64| boxed_word(text, left, top, 200.0, 13.28);
+        let page = Page {
+            height: 842.0,
+            paragraphs: vec![
+                Paragraph {
+                    top: 50.0,
+                    lines: vec![Line {
+                        words: vec![boxed_word("Title", 100.0, 50.0, 400.0, 13.28)],
+                    }],
+                },
+                Paragraph {
+                    top: 300.0,
+                    lines: vec![
+                        Line {
+                            words: vec![words("L1", 60.0, 300.0)],
+                        },
+                        Line {
+                            words: vec![words("L2", 60.0, 320.0)],
+                        },
+                        Line {
+                            words: vec![words("L3", 60.0, 340.0)],
+                        },
+                        Line {
+                            words: vec![words("R1", 320.0, 300.0)],
+                        },
+                        Line {
+                            words: vec![words("R2", 320.0, 320.0)],
+                        },
+                        Line {
+                            words: vec![words("R3", 320.0, 340.0)],
+                        },
+                    ],
+                },
+            ],
+        };
+        let pages = reconstruct_pages(vec![page]);
+        assert_eq!(
+            pages,
+            vec![vec![
+                "Title".to_string(),
+                String::new(),
+                "L1".to_string(),
+                "L2".to_string(),
+                "L3".to_string(),
+                String::new(),
+                "R1".to_string(),
+                "R2".to_string(),
+                "R3".to_string(),
+            ]]
+        );
+    }
+
+    #[test]
+    fn tsv_keeps_figure_labels_in_the_right_column() {
+        let text = |value: &str, left: f64, top: f64, width: f64| Line {
+            words: vec![boxed_word(value, left, top, width, 13.28)],
+        };
+        let page = Page {
+            height: 842.0,
+            paragraphs: vec![Paragraph {
+                top: 300.0,
+                lines: vec![
+                    text("L1", 60.0, 300.0, 200.0),
+                    text("L2", 60.0, 320.0, 200.0),
+                    text("L3", 60.0, 340.0, 200.0),
+                    text("L4", 60.0, 360.0, 200.0),
+                    text("F1", 320.0, 300.0, 20.0),
+                    text("F2", 320.0, 320.0, 20.0),
+                    text("F3", 320.0, 340.0, 20.0),
+                    text("X", 480.0, 360.0, 20.0),
+                ],
+            }],
+        };
+        let pages = reconstruct_pages(vec![page]);
+        assert_eq!(
+            pages[0],
+            vec!["L1", "L2", "L3", "L4", "", "F1", "F2", "F3", "", "X"]
+        );
+    }
+
+    #[test]
+    fn tsv_drops_repeated_page_footers_before_ordering() {
+        let page = |number: &str| Page {
+            height: 842.0,
+            paragraphs: vec![
+                Paragraph {
+                    top: 300.0,
+                    lines: vec![
+                        Line {
+                            words: vec![boxed_word("L1", 60.0, 300.0, 200.0, 13.28)],
+                        },
+                        Line {
+                            words: vec![boxed_word("L2", 60.0, 320.0, 200.0, 13.28)],
+                        },
+                        Line {
+                            words: vec![boxed_word("L3", 60.0, 340.0, 200.0, 13.28)],
+                        },
+                        Line {
+                            words: vec![boxed_word("R1", 320.0, 300.0, 200.0, 13.28)],
+                        },
+                        Line {
+                            words: vec![boxed_word("R2", 320.0, 320.0, 200.0, 13.28)],
+                        },
+                        Line {
+                            words: vec![boxed_word("R3", 320.0, 340.0, 200.0, 13.28)],
+                        },
+                    ],
+                },
+                Paragraph {
+                    top: 810.0,
+                    lines: vec![Line {
+                        words: vec![boxed_word("Version", 60.0, 810.0, 50.0, 13.28)],
+                    }],
+                },
+                Paragraph {
+                    top: 810.0,
+                    lines: vec![Line {
+                        words: vec![boxed_word(number, 320.0, 810.0, 20.0, 13.28)],
+                    }],
+                },
+            ],
+        };
+        let pages = reconstruct_pages(vec![page("1"), page("2"), page("3")]);
+        for page in &pages {
+            assert!(!page.iter().any(|line| line.contains("Version")));
+            assert!(!page.iter().any(|line| line == "1" || line == "2"));
+        }
+        assert_eq!(pages[0], vec!["L1", "L2", "L3", "", "R1", "R2", "R3"]);
     }
 
     #[test]
@@ -1208,6 +1754,10 @@ mod tests {
         assert_eq!(
             merge_split_headings(vec!["28".to_string(), "Just before Christmas".to_string()]),
             vec!["28".to_string(), "Just before Christmas".to_string()]
+        );
+        assert_eq!(
+            merge_split_headings(vec!["1".to_string(), "Introduction".to_string()]),
+            vec!["Introduction".to_string()]
         );
     }
 
