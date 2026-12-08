@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 /// MB; this leaves room for very long web serials.
 pub const MAX_TEXT_BYTES: usize = 32 * 1024 * 1024;
 /// Soft cap for one segment. Longer paragraphs are split at sentence ends.
-const MAX_SEGMENT_CHARS: usize = 600;
+const MAX_SEGMENT_CHARS: usize = 1000;
 /// Headings are short; this keeps a paragraph that happens to start with
 /// "第一章" from being mistaken for one.
 const MAX_HEADING_CHARS: usize = 80;
@@ -667,7 +667,11 @@ mod tests {
 
     #[test]
     fn splits_long_paragraphs_at_sentence_ends() {
-        let long = format!("{}{}", "这是第一句。".repeat(120), "结尾。");
+        let long = format!(
+            "{}{}",
+            "这是第一句。".repeat(MAX_SEGMENT_CHARS / 6 + 2),
+            "结尾。"
+        );
         let pieces = split_paragraph(&long);
         assert!(pieces.len() > 1);
         assert!(pieces

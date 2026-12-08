@@ -140,7 +140,7 @@ kept with the book and downloadable from its card.
 ## Limits
 
 - TXT import accepts up to 32 MB; one segment may hold up to 20,000
-  characters, and the importer splits paragraphs at about 600 characters.
+  characters, and the importer splits paragraphs at about 1000 characters.
 - A chapter title is limited to 200 characters.
 - The book has one engine; only the voice, trim, gain and pronunciation can
   vary per segment.
