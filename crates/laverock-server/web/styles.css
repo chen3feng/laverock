@@ -357,6 +357,11 @@
     border: 1px solid var(--line); border-radius: 10px;
     padding: 10px 12px; background: var(--panel);
     display: flex; flex-direction: column; gap: 8px;
+    /* Long books render thousands of rows; skip layout and paint for the
+       ones far outside the viewport instead of making every interaction
+       restyle the whole editor. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 150px;
   }
   .book-seg-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .book-seg-actions { display: flex; gap: 4px; flex-wrap: wrap; margin-left: auto; }

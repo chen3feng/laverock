@@ -384,6 +384,11 @@
     border: 1px solid var(--line); border-radius: 10px;
     padding: 10px 12px; background: var(--panel);
     display: flex; flex-direction: column; gap: 8px;
+    /* Long books render thousands of rows; skip layout and paint for the
+       ones far outside the viewport instead of making every interaction
+       restyle the whole editor. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 150px;
   }
   .book-seg-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .book-seg-actions { display: flex; gap: 4px; flex-wrap: wrap; margin-left: auto; }
@@ -3128,11 +3133,14 @@ function detectLang(ignoreSaved = false) {
 }
 
 // Static markup carries translations in data-i18n / -ph / -title attributes.
+// Setting <html lang> re-styles the whole document, so this runs per dynamic
+// row (hundreds at a time); only touch it when the language really changed.
 function applyI18n(root = document) {
   root.querySelectorAll('[data-i18n]').forEach((el) => { el.innerHTML = t(el.dataset.i18n); });
   root.querySelectorAll('[data-i18n-ph]').forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
   root.querySelectorAll('[data-i18n-title]').forEach((el) => { el.title = t(el.dataset.i18nTitle); });
-  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+  const code = lang === 'zh' ? 'zh-CN' : 'en';
+  if (document.documentElement.lang !== code) document.documentElement.lang = code;
 }
 
 async function setLanguage(next, { persist = true } = {}) {
@@ -3148,7 +3156,7 @@ async function setLanguage(next, { persist = true } = {}) {
   fillPreset($('hfPreset'), HF_PRESETS);
   fillPreset($('pipPreset'), PIP_PRESETS);
   syncProxyMode();
-  await Promise.all([loadEngines(), loadProfiles(), loadCaptures(), loadSettingsPage(), loadToolsPage(), loadProjects(), loadAudiobooks(), loadEffects()]);
+  await Promise.all([loadEngines(), loadProfiles(), loadCaptures(), loadSettingsPage(), loadToolsPage(), loadProjects(), loadAudiobooks({ rerender: true }), loadEffects()]);
   renderHistory();
   if (currentPage() === 'transcribe') {
     syncTranscribePage();
@@ -8016,10 +8024,11 @@ function bookNewId(prefix) {
   return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
 
-async function loadAudiobooks() {
-  // A language switch rebuilds the dynamic rows from the draft; keep any
-  // in-progress edits first.
-  if (bookDraft) collectBookEditor();
+// Refresh the library grid. Rebuilding the open editor is only needed when
+// the language changed (localized labels); callers that just saved or finished
+// a job already have the right rows and would pay a full re-render otherwise.
+async function loadAudiobooks({ rerender = false } = {}) {
+  if (bookDraft && rerender) collectBookEditor();
   try {
     bookList = await api('/api/audiobooks');
   } catch (e) {
@@ -8027,7 +8036,7 @@ async function loadAudiobooks() {
     return;
   }
   renderBookGrid();
-  if (bookDraft) {
+  if (bookDraft && rerender) {
     renderBookChapters();
     renderBookExport();
   }
@@ -8517,6 +8526,25 @@ function engineVoiceOptions(engine) {
   return out;
 }
 
+// A segment row only shows one voice until its dropdown is opened: building
+// the full option list for every row is expensive on books with thousands of
+// segments, and the selected label is all the closed control displays.
+function fillBookVoiceSelectPlaceholder(sel, engineId, selected, defaultLabel) {
+  sel.innerHTML = '';
+  const none = document.createElement('option');
+  none.value = '';
+  none.textContent = t(defaultLabel || 'audiobooks.voice.default');
+  sel.appendChild(none);
+  if (!selected) return;
+  const current = document.createElement('option');
+  current.value = selected;
+  const option = engineVoiceOptions(engines.find((e) => e.id === engineId))
+    .find((o) => o.value === selected);
+  current.textContent = option ? option.label : selected;
+  sel.appendChild(current);
+  sel.value = selected;
+}
+
 function fillBookVoiceSelect(sel, engineId, selected, defaultLabel) {
   if (!sel) return [];
   const options = engineVoiceOptions(engines.find((e) => e.id === engineId));
@@ -8658,6 +8686,7 @@ function openBook(book) {
 // Closing returns to the library; the two views are never shown together.
 function closeBookEditor() {
   stopBookPlayback();
+  if (bookLazyObserver) bookLazyObserver.disconnect();
   currentBook = null;
   bookDraft = null;
   $('bookEditor').hidden = true;
@@ -8752,12 +8781,75 @@ function syncBookSynthJobNotice() {
 
 function renderBookChapters() {
   if (!bookDraft) return;
+  if (bookLazyObserver) bookLazyObserver.disconnect();
   const host = $('bookChapters');
-  host.innerHTML = '';
-  bookDraft.chapters.forEach((chapter, index) => {
-    host.appendChild(bookChapterCard(chapter, index));
-  });
+  const frag = document.createDocumentFragment();
+  const cards = bookDraft.chapters.map((chapter, index) => bookChapterCard(chapter, index));
+  cards.forEach((card) => frag.appendChild(card));
+  host.replaceChildren(frag);
+  // One pass over the finished tree instead of one per row: applying the
+  // translations row by row dominates the render time on long books.
+  applyI18n(host);
+  // Build the first chapter right away (it is what the viewport shows) and
+  // leave the rest as height-reserving placeholders until they scroll near.
+  if (cards.length) {
+    materializeBookChapter(cards[0].querySelector('.book-seg-list'), bookDraft.chapters[0], 0);
+    const sample = host.querySelector('.book-seg');
+    if (sample) {
+      const height = Math.round(sample.getBoundingClientRect().height);
+      if (height > 0) bookRowHeight = height;
+    }
+  }
+  for (let index = 1; index < cards.length; index += 1) {
+    const list = cards[index].querySelector('.book-seg-list');
+    const chapter = bookDraft.chapters[index];
+    list.style.minHeight = `${chapter.segments.length * bookRowHeight}px`;
+    if (bookLazyObserver) bookLazyObserver.observe(cards[index]);
+  }
   syncBookMeta();
+}
+
+// Rows are the expensive part of a long book: a chapter is filled in only
+// when it gets near the viewport, so opening the editor does not build tens
+// of thousands of controls and leave every hover waiting on them.
+function materializeBookChapter(list, chapter, index) {
+  if (!list || list.dataset.rendered) return;
+  list.dataset.rendered = '1';
+  list.style.minHeight = '';
+  const frag = document.createDocumentFragment();
+  chapter.segments.forEach((segment, segmentIndex) => {
+    frag.appendChild(bookSegmentRow(segment, index, segmentIndex));
+  });
+  list.replaceChildren(frag);
+  applyI18n(list);
+  // The first chapter may have been empty, leaving the estimate at its
+  // default; correct the still-lazy placeholders with a real row height.
+  const row = list.querySelector('.book-seg');
+  if (row) {
+    const height = Math.round(row.getBoundingClientRect().height);
+    if (height > 0 && height !== bookRowHeight) {
+      bookRowHeight = height;
+      for (const other of document.querySelectorAll('#bookChapters .book-seg-list:not([data-rendered])')) {
+        const otherChapter = bookDraft && bookDraft.chapters[Number(other.dataset.chapterIndex)];
+        if (otherChapter) other.style.minHeight = `${otherChapter.segments.length * bookRowHeight}px`;
+      }
+    }
+  }
+}
+
+let bookLazyObserver = null;
+let bookRowHeight = 150;
+if (typeof IntersectionObserver === 'function') {
+  bookLazyObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      bookLazyObserver.unobserve(entry.target);
+      const list = entry.target.querySelector('.book-seg-list');
+      const index = list ? Number(list.dataset.chapterIndex) : -1;
+      const chapter = bookDraft && bookDraft.chapters[index];
+      if (list && chapter) materializeBookChapter(list, chapter, index);
+    }
+  }, { rootMargin: '1500px 0px' });
 }
 
 function bookStatusLabel(status) {
@@ -8783,14 +8875,11 @@ function bookChapterCard(chapter, index) {
       <button class="ghost small danger ch-del" type="button" title="${esc(t('ui.delete'))}">×</button>
     </div>`;
   head.querySelector('.book-chapter-title').value = chapter.title || '';
-  applyI18n(head);
   card.appendChild(head);
 
   const list = document.createElement('div');
   list.className = 'book-seg-list';
-  chapter.segments.forEach((segment, segmentIndex) => {
-    list.appendChild(bookSegmentRow(segment, index, segmentIndex));
-  });
+  list.dataset.chapterIndex = index;
   card.appendChild(list);
 
   head.querySelector('.ch-up').onclick = () => mutateBook(() => {
@@ -8862,12 +8951,6 @@ function bookSegmentRow(segment, chapterIndex, index) {
     <textarea class="book-seg-text" rows="2" data-i18n-ph="audiobooks.segment.ph"></textarea>
     <details class="book-seg-pron"${(segment.pronunciations || []).length || segment.ignore_global_pronounce ? ' open' : ''}>
       <summary><span data-i18n="audiobooks.segment.pronounce">发音替换</span> <span class="hint book-seg-pron-count"></span></summary>
-      <textarea class="book-seg-pron-text" rows="2" data-i18n-ph="audiobooks.segment.pronounce_ph"></textarea>
-      <div class="hint" data-i18n="audiobooks.segment.pronounce_hint">每行一条「原文 => 替换」，右侧可写同音字或带声调拼音；正文里也可内联写「都{dū}城」。以 # 开头的行是注释。设置页的全局表会先应用，这里相同的「原文」会覆盖它。只影响这一段的合成，界面仍显示原文。</div>
-      <label class="switch">
-        <input class="book-seg-pron-ignore" type="checkbox" />
-        <span data-i18n="audiobooks.segment.ignore_global">忽略全局替换表</span>
-      </label>
     </details>
     <div class="book-seg-controls">
       <label>${esc(t('audiobooks.segment.voice'))} <select class="book-seg-voice"></select></label>
@@ -8877,14 +8960,21 @@ function bookSegmentRow(segment, chapterIndex, index) {
       </label>
       <label>${esc(t('audiobooks.segment.gain'))} <input class="book-seg-gain" type="number" min="-24" max="24" step="0.5" value="${Number(segment.gain_db) || 0}" /></label>
     </div>`;
-  applyI18n(row);
   row.querySelector('.book-seg-text').value = segment.text || '';
-  row.querySelector('.book-seg-pron-text').value = formatPronunciations(segment.pronunciations);
-  row.querySelector('.book-seg-pron-ignore').checked = !!segment.ignore_global_pronounce;
   row.querySelector('.book-seg-pron-count').textContent =
     (segment.pronunciations || []).length ? `(${segment.pronunciations.length})` : '';
   const voice = row.querySelector('.book-seg-voice');
-  fillBookVoiceSelect(voice, bookEngineId(), segment.voice_id, 'audiobooks.segment.voice.default');
+  fillBookVoiceSelectPlaceholder(
+    voice, bookEngineId(), segment.voice_id, 'audiobooks.segment.voice.default');
+  // Populate the real option list only when the user reaches for this row.
+  const fillVoices = () => {
+    if (voice.dataset.filled) return;
+    voice.dataset.filled = '1';
+    fillBookVoiceSelect(
+      voice, bookEngineId(), voice.value, 'audiobooks.segment.voice.default');
+  };
+  voice.addEventListener('focus', fillVoices);
+  voice.addEventListener('pointerdown', fillVoices);
 
   // Editing anything that affects the spoken audio marks this segment stale in
   // the draft, so "Generate all" re-enables without a manual save first.
@@ -8905,8 +8995,30 @@ function bookSegmentRow(segment, chapterIndex, index) {
   voice.addEventListener('change', markStale);
   row.querySelector('.book-seg-trim').addEventListener('change', markStale);
   row.querySelector('.book-seg-gain').addEventListener('input', markStale);
-  row.querySelector('.book-seg-pron-text').addEventListener('input', markStale);
-  row.querySelector('.book-seg-pron-ignore').addEventListener('change', markStale);
+
+  // The pronunciation editor is bulky (a textarea plus a long hint). Build it
+  // when the disclosure is opened instead of for every row of a long book.
+  const pron = row.querySelector('.book-seg-pron');
+  let pronBuilt = false;
+  const buildPron = () => {
+    if (pronBuilt) return;
+    pronBuilt = true;
+    pron.insertAdjacentHTML('beforeend', `
+      <textarea class="book-seg-pron-text" rows="2" data-i18n-ph="audiobooks.segment.pronounce_ph"></textarea>
+      <div class="hint" data-i18n="audiobooks.segment.pronounce_hint"></div>
+      <label class="switch">
+        <input class="book-seg-pron-ignore" type="checkbox" />
+        <span data-i18n="audiobooks.segment.ignore_global"></span>
+      </label>`);
+    const text = pron.querySelector('.book-seg-pron-text');
+    text.value = formatPronunciations(segment.pronunciations);
+    pron.querySelector('.book-seg-pron-ignore').checked = !!segment.ignore_global_pronounce;
+    text.addEventListener('input', markStale);
+    pron.querySelector('.book-seg-pron-ignore').addEventListener('change', markStale);
+    applyI18n(pron);
+  };
+  pron.addEventListener('toggle', () => { if (pron.open) buildPron(); });
+  if (pron.open) buildPron();
 
   row.querySelector('.seg-preview').onclick = (e) => previewSegment(chapterIndex, index, e.currentTarget);
   row.querySelector('.seg-play').onclick = () => playBookSegment(segment.id);
@@ -8951,20 +9063,45 @@ function collectBookEditor() {
   bookDraft.chapter_gap_ms = Math.max(0, Number($('bookChapterGap').value) || 0);
 
   const previous = new Map();
+  const previousChapters = new Map();
   for (const chapter of bookDraft.chapters) {
+    previousChapters.set(chapter.id, chapter);
     for (const segment of chapter.segments) previous.set(segment.id, segment);
   }
   bookDraft.chapters = [...document.querySelectorAll('#bookChapters .book-chapter')].map((el) => {
-    const segments = [...el.querySelectorAll('.book-seg')].map((row) => ({
-      ...(previous.get(row.dataset.id) || {}),
-      id: row.dataset.id,
-      text: row.querySelector('.book-seg-text').value,
-      voice_id: row.querySelector('.book-seg-voice').value,
-      trim: row.querySelector('.book-seg-trim').checked,
-      gain_db: Number(row.querySelector('.book-seg-gain').value) || 0,
-      pronunciations: parsePronunciations(row.querySelector('.book-seg-pron-text').value),
-      ignore_global_pronounce: row.querySelector('.book-seg-pron-ignore').checked,
-    }));
+    const oldChapter = previousChapters.get(el.dataset.id);
+    const list = el.querySelector('.book-seg-list');
+    // A chapter whose rows were never built (still far from the viewport)
+    // has nothing to read back; its draft copy is already current because
+    // only visible rows can be edited.
+    if (list && !list.dataset.rendered) {
+      return {
+        id: el.dataset.id,
+        title: el.querySelector('.book-chapter-title').value,
+        segments: oldChapter ? oldChapter.segments : [],
+      };
+    }
+    const segments = [...el.querySelectorAll('.book-seg')].map((row) => {
+      const old = previous.get(row.dataset.id) || {};
+      // A closed pronunciation disclosure has no editor yet; its values are
+      // still whatever the draft holds.
+      const pronText = row.querySelector('.book-seg-pron-text');
+      const pronIgnore = row.querySelector('.book-seg-pron-ignore');
+      return {
+        ...old,
+        id: row.dataset.id,
+        text: row.querySelector('.book-seg-text').value,
+        voice_id: row.querySelector('.book-seg-voice').value,
+        trim: row.querySelector('.book-seg-trim').checked,
+        gain_db: Number(row.querySelector('.book-seg-gain').value) || 0,
+        pronunciations: pronText
+          ? parsePronunciations(pronText.value)
+          : old.pronunciations || [],
+        ignore_global_pronounce: pronIgnore
+          ? pronIgnore.checked
+          : !!old.ignore_global_pronounce,
+      };
+    });
     return {
       id: el.dataset.id,
       title: el.querySelector('.book-chapter-title').value,
@@ -9019,7 +9156,10 @@ async function saveBook(silent = false) {
   $('bookTitle').value = saved.name;
   $('bookParagraphGap').value = saved.paragraph_gap_ms;
   $('bookChapterGap').value = saved.chapter_gap_ms;
-  renderBookChapters();
+  // The rows already show what was saved; only the header totals and the
+  // Generate button depend on counts. Re-rendering every row here made
+  // "Generate all" pause for seconds before the job even started.
+  syncBookMeta();
   renderBookExport();
   if (!silent) toast(t('audiobooks.saved'));
   await loadAudiobooks();
