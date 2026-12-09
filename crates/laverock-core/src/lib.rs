@@ -27,8 +27,8 @@ mod zipvoice;
 
 pub use audio::{
     cap_silences, decode_wav, decode_wav_channels, encode_wav, encode_wav_channels, resample_mono,
-    silence_profile, trim_reference, trim_silence, trim_trailing_low_level, wav_is_complete,
-    SilenceProfile, VOXCPM2_MAX_REFERENCE_SECS,
+    silence_profile, trim_reference, trim_silence, trim_silence_with, trim_trailing_low_level,
+    wav_is_complete, SilenceProfile, VOXCPM2_MAX_REFERENCE_SECS,
 };
 pub use effects::{
     catalog as effect_catalog, Effect, EffectChain, EffectDef, EffectParamDef, MAX_EFFECTS,

@@ -18,8 +18,8 @@ use crate::{
     reference::{is_valid_id, new_id, write_atomic},
 };
 use laverock_core::{
-    decode_wav, encode_wav, pronounce::Replacement, resample_mono, trim_silence, Audio, CoreError,
-    EffectChain, EngineManager, Result, SynthRequest,
+    decode_wav, encode_wav, pronounce::Replacement, resample_mono, trim_silence, trim_silence_with,
+    Audio, CoreError, EffectChain, EngineManager, Result, SynthRequest,
 };
 use rusty_mp3::Mp3Decoder;
 use serde::{Deserialize, Serialize};
@@ -731,7 +731,10 @@ pub fn synthesize_segment(
     let audio = manager.synthesize(engine_id, &request)?;
     let mut audio = Audio::mono(audio.samples, audio.sample_rate);
     if input.trim {
-        let trimmed = trim_silence(&audio.samples, audio.sample_rate.max(1) as u32, 0.10);
+        // A short head margin keeps a codec click or hiss before the first
+        // voiced frame out of the segment; the tail keeps its 100 ms decay.
+        let trimmed =
+            trim_silence_with(&audio.samples, audio.sample_rate.max(1) as u32, 0.02, 0.10);
         if !trimmed.is_empty() {
             audio.samples = trimmed.into_owned();
         }
