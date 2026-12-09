@@ -230,6 +230,7 @@ pub async fn create_speech(
                 )
             }
         };
+    let spoken = laverock_core::textnorm::expand_english_numbers(&spoken).into_owned();
 
     // Engine selection: explicit id, an OpenAI alias, or the only engine.
     let mut engine_id = match body.model.as_deref() {

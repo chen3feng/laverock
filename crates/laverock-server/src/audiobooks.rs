@@ -714,6 +714,9 @@ pub fn synthesize_segment(
     } else {
         spoken
     };
+    // Clone engines may read digits with a Chinese frontend even in English
+    // sentences; spell numbers out after the user's own overrides.
+    let spoken = laverock_core::textnorm::expand_english_numbers(&spoken).into_owned();
     let request = SynthRequest {
         text: spoken,
         prompt_text: voice.text.clone(),

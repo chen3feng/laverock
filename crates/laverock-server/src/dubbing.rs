@@ -107,7 +107,10 @@ pub fn synthesize(
         }
         progress(step, total);
         let request = SynthRequest {
-            text: speech_text(&project.segments[index]).to_string(),
+            text: laverock_core::textnorm::expand_english_numbers(speech_text(
+                &project.segments[index],
+            ))
+            .into_owned(),
             prompt_text: voice.text.clone(),
             prompt_samples: voice.samples.clone(),
             prompt_sr: voice.sample_rate,
