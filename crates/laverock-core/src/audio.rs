@@ -331,6 +331,16 @@ pub(crate) fn trim_bounds(
     sample_rate: u32,
     keep_seconds: f32,
 ) -> Option<(usize, usize)> {
+    trim_bounds_with(samples, sample_rate, keep_seconds, keep_seconds)
+}
+
+/// [`trim_bounds`] with independent head and tail margins.
+pub(crate) fn trim_bounds_with(
+    samples: &[f32],
+    sample_rate: u32,
+    head_keep: f32,
+    tail_keep: f32,
+) -> Option<(usize, usize)> {
     let frame_len = silence_frame_len(sample_rate);
     if samples.len() < frame_len {
         return None;
@@ -338,20 +348,36 @@ pub(crate) fn trim_bounds(
     let quiet = silence_flags(samples, frame_len);
     let first_voiced = quiet.iter().position(|q| !q)?;
     let last_voiced = quiet.iter().rposition(|q| !q).unwrap_or(first_voiced);
-    let keep = ((keep_seconds.max(0.0) * sample_rate.max(1) as f32) as usize).min(samples.len());
-    let start = (first_voiced * frame_len).saturating_sub(keep);
-    let end = ((last_voiced + 1) * frame_len + keep).min(samples.len());
+    let rate = sample_rate.max(1) as f32;
+    let head = ((head_keep.max(0.0) * rate) as usize).min(samples.len());
+    let tail = ((tail_keep.max(0.0) * rate) as usize).min(samples.len());
+    let start = (first_voiced * frame_len).saturating_sub(head);
+    let end = ((last_voiced + 1) * frame_len + tail).min(samples.len());
     Some((start, end))
 }
 
 /// Remove leading and trailing near-silence, keeping `keep_seconds` of
 /// margin at each end. Inputs that are entirely silent become empty.
 pub fn trim_silence(samples: &[f32], sample_rate: u32, keep_seconds: f32) -> Cow<'_, [f32]> {
+    trim_silence_with(samples, sample_rate, keep_seconds, keep_seconds)
+}
+
+/// [`trim_silence`] with independent head and tail margins.
+///
+/// Generated speech can carry a hiss or a codec click before the first
+/// voiced frame. The head margin only needs to protect the onset, so it can
+/// be much shorter than the tail margin that preserves a word's decay.
+pub fn trim_silence_with(
+    samples: &[f32],
+    sample_rate: u32,
+    head_keep: f32,
+    tail_keep: f32,
+) -> Cow<'_, [f32]> {
     let frame_len = silence_frame_len(sample_rate);
     if samples.len() < frame_len {
         return Cow::Borrowed(samples);
     }
-    let Some((start, end)) = trim_bounds(samples, sample_rate, keep_seconds) else {
+    let Some((start, end)) = trim_bounds_with(samples, sample_rate, head_keep, tail_keep) else {
         return Cow::Borrowed(&[]);
     };
     if start == 0 && end == samples.len() {
