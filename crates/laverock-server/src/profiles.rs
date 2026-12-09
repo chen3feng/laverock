@@ -91,12 +91,24 @@ pub struct ProfileView {
     pub capture_count: usize,
 }
 
+/// Re-derives the transcript of a reference clip that was cut below the
+/// stored take. The pair an engine receives must describe the same audio:
+/// an ICL clone given a transcript longer than the clip recites the rest
+/// of the prompt before the target text.
+pub type ReferenceTranscriber = dyn Fn(&[u8]) -> Result<String> + Send + Sync;
+
 pub struct ProfileStore {
     root: PathBuf,
     captures: CaptureStore,
     /// Least-recently-used assembled references, keyed by profile,
     /// effective limit and a fingerprint of its inputs.
     reference_cache: Mutex<ReferenceCache>,
+    /// Present when a speech recognizer is installed. A trimmed reference
+    /// is re-transcribed through it so its text matches the clip.
+    transcriber: Option<Arc<ReferenceTranscriber>>,
+    /// Recognizer identity, part of the cache key: a different model
+    /// yields a different transcript for the same cut clip.
+    transcriber_tag: String,
 }
 
 #[derive(Default)]
@@ -108,7 +120,19 @@ struct ReferenceCache {
 type LoadedCaptures = (Vec<String>, Vec<(CaptureMeta, Vec<u8>)>);
 
 impl ProfileStore {
+    #[cfg(test)]
     pub fn open(data_dir: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_transcriber(data_dir, None, String::new())
+    }
+
+    /// `transcriber` keeps a cut reference's text in step with its audio;
+    /// without it a trimmed clip keeps the stored transcript. `tag` names
+    /// the recognizer in the cache key.
+    pub fn open_with_transcriber(
+        data_dir: impl AsRef<Path>,
+        transcriber: Option<Arc<ReferenceTranscriber>>,
+        tag: impl Into<String>,
+    ) -> Result<Self> {
         let root = data_dir.as_ref().join("profiles");
         fs::create_dir_all(&root)?;
         let captures = CaptureStore::open(data_dir)?;
@@ -116,6 +140,8 @@ impl ProfileStore {
             root,
             captures,
             reference_cache: Mutex::new(ReferenceCache::default()),
+            transcriber,
+            transcriber_tag: tag.into(),
         })
     }
 
@@ -369,9 +395,33 @@ impl ProfileStore {
             return Ok(hit);
         }
         tracing::debug!("voice {id}: reference cache miss at {limit:.2} s");
-        let built = self.build_reference(&meta, &clip, limit)?;
+        let mut built = self.build_reference(&meta, &clip, limit)?;
+        self.align_trimmed_text(&mut built);
         self.cache_put(key, &built, limit);
         Ok(built)
+    }
+
+    /// When the limit cuts a take, its stored transcript describes audio
+    /// the engine no longer receives. Replace it with the transcript of
+    /// the clip itself, so clone engines condition on a matching pair.
+    fn align_trimmed_text(&self, combined: &mut CombinedReference) {
+        if !combined.trimmed || combined.text.trim().is_empty() {
+            return;
+        }
+        let Some(transcribe) = &self.transcriber else {
+            tracing::warn!(
+                "reference was cut but no speech recognizer is installed; \
+                 its transcript no longer matches the clip"
+            );
+            return;
+        };
+        match transcribe(&combined.wav) {
+            Ok(text) if !text.trim().is_empty() => {
+                combined.text = text.trim().to_string();
+            }
+            Ok(_) => tracing::warn!("trimmed reference transcribed to empty text"),
+            Err(e) => tracing::warn!("failed to re-transcribe a trimmed reference: {e}"),
+        }
     }
 
     /// Build the reference as if `max_secs` were the only limit, ignoring
@@ -426,6 +476,9 @@ impl ProfileStore {
         if let (Some(secs), Some(text)) = (meta.reference_secs, meta.trimmed_text.as_deref()) {
             if max_secs + 0.001 >= secs && !text.trim().is_empty() {
                 combined.text = text.trim().to_string();
+                // The stored transcript describes exactly this clip, so the
+                // pair is aligned even though audio was cut from the take.
+                combined.trimmed = false;
             }
         }
         Ok(combined)
@@ -444,6 +497,8 @@ impl ProfileStore {
         raw.push_str(meta.prompt_text.trim());
         raw.push('\u{1f}');
         raw.push_str(meta.trimmed_text.as_deref().unwrap_or(""));
+        raw.push('\u{1f}');
+        raw.push_str(&self.transcriber_tag);
         raw.push('\u{1f}');
         if let Some(secs) = meta.reference_secs {
             raw.push_str(&format!("{secs:.4}"));
@@ -1144,14 +1199,17 @@ fn single_reference(wav: Vec<u8>, max_secs: f32, text: String) -> Result<Combine
     let (samples, rate) = decode_wav(&wav)?;
     let rate = rate.max(1) as u32;
     let mut wav = wav;
-    if let Cow::Owned(trimmed) = trim_reference(&samples, rate, max_secs) {
-        wav = encode_wav(&trimmed, rate as i32)?;
+    let mut trimmed = false;
+    if let Cow::Owned(cut) = trim_reference(&samples, rate, max_secs) {
+        wav = encode_wav(&cut, rate as i32)?;
+        trimmed = true;
     }
     Ok(CombinedReference {
         wav,
         text,
         used: 1,
         dropped: 0,
+        trimmed,
     })
 }
 
@@ -1475,7 +1533,7 @@ mod tests {
     use super::*;
     use crate::reference::random_suffix;
     use laverock_core::encode_wav;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
     fn temp_store() -> (ProfileStore, PathBuf) {
         static SEQ: AtomicU32 = AtomicU32::new(0);
@@ -1772,6 +1830,46 @@ mod tests {
         let short = store.reference(&meta.id, 2.0).expect("short");
         let secs = duration_of(&short.wav);
         assert!(secs <= 2.05 && secs > 1.0, "trimmed to ~2 s, got {secs}");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_reference_cut_by_the_engine_limit_is_re_transcribed() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let transcriber: Arc<ReferenceTranscriber> = Arc::new(move |_wav: &[u8]| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Ok("裁剪后的文字".to_string())
+        });
+        let dir = std::env::temp_dir().join(format!(
+            "laverock-profiles-trim-{}-{}",
+            std::process::id(),
+            random_suffix()
+        ));
+        let store = ProfileStore::open_with_transcriber(&dir, Some(transcriber), "test-stt")
+            .expect("open store");
+        let meta = store
+            .create("Voice", "原始文字", &take(6.0, 220.0))
+            .expect("create");
+
+        // The engine's 2 s limit cuts the 6 s take, so the stored transcript
+        // no longer describes the clip and the recognizer replaces it.
+        let clip = store.reference(&meta.id, 2.0).expect("reference");
+        assert!(clip.trimmed);
+        assert_eq!(clip.text, "裁剪后的文字");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        // A second request at the same limit comes from the cache.
+        let cached = store.reference(&meta.id, 2.0).expect("cached");
+        assert_eq!(cached.text, "裁剪后的文字");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        // Under the limit the stored transcript is handed over untouched.
+        let full = store.reference(&meta.id, 10.0).expect("full");
+        assert!(!full.trimmed);
+        assert_eq!(full.text, "原始文字");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
         fs::remove_dir_all(&dir).ok();
     }
 
