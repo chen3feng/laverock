@@ -201,6 +201,9 @@ async fn synthesize(
     // stripped back to plain characters.
     let spoken_text = laverock_core::pronounce::apply(&text, &pronunciations)
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    // Some clone engines read digits with a Chinese frontend even in English
+    // sentences; spell them out after the user's own overrides.
+    let spoken_text = laverock_core::textnorm::expand_english_numbers(&spoken_text).into_owned();
     let display_text = laverock_core::pronounce::strip_annotations(&text);
     // The voice's default chain is resolved before `profile_id` is consumed
     // below; an explicit chain or preset on the request wins over it.

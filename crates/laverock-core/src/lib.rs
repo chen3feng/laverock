@@ -22,6 +22,7 @@ mod onnx;
 pub mod pronounce;
 pub mod segment;
 mod task;
+pub mod textnorm;
 mod transcribe;
 mod zipvoice;
 
