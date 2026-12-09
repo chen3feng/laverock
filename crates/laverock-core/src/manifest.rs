@@ -965,6 +965,42 @@ impl Manifest {
                         "越小每次自回归越短；audio.cpp 会把各段拼起来",
                     ),
                 ),
+                ParamSpec::slider(
+                    "temperature",
+                    ("Sampling temperature", "采样温度"),
+                    0.8,
+                    0.1,
+                    1.5,
+                    0.05,
+                    (
+                        "Lower values keep the timbre and pace steadier between paragraphs; audio.cpp defaults to 0.9.",
+                        "越低段落之间的音色和语速越稳定；audio.cpp 默认 0.9",
+                    ),
+                ),
+                ParamSpec::int_slider(
+                    "top_k",
+                    ("Top-k", "Top-k"),
+                    30,
+                    0,
+                    100,
+                    5,
+                    (
+                        "Candidate tokens per step; 0 disables the filter. Lower narrows the variation.",
+                        "每步候选数；0 表示不过滤。越小变化越少",
+                    ),
+                ),
+                ParamSpec::slider(
+                    "subtalker_temperature",
+                    ("Subtalker temperature", "子解码器温度"),
+                    0.6,
+                    0.1,
+                    1.5,
+                    0.05,
+                    (
+                        "Sampling for the remaining audio codebooks; lower keeps the voice closer to the preset speaker.",
+                        "其余音频码本的采样温度；越低越贴近预置音色",
+                    ),
+                ),
                 ParamSpec {
                     name: "seed".into(),
                     label: ("Random seed", "随机种子").into(),

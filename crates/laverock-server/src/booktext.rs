@@ -560,13 +560,25 @@ fn numbered_title_heading(line: &str) -> bool {
     uppercase * 10 >= letters.len() * 7
 }
 
+/// Text a speech engine can actually voice: at least one letter, digit or
+/// CJK character. A paragraph of punctuation only ("……", "——", "***") marks
+/// a pause in the source; sending it to a TTS model makes the model invent
+/// unrelated speech, so it never becomes a segment.
+fn is_speakable(text: &str) -> bool {
+    text.chars().any(|c| c.is_alphanumeric() || is_cjk(c))
+}
+
 /// One line may hold several sentences. Keep short lines whole; cut long
 /// ones at the last sentence end before the cap, or hard-cut when there is
 /// no punctuation at all.
 fn split_paragraph(line: &str) -> Vec<String> {
     let chars: Vec<char> = line.chars().collect();
     if chars.len() <= MAX_SEGMENT_CHARS {
-        return vec![line.to_string()];
+        return if is_speakable(line) {
+            vec![line.to_string()]
+        } else {
+            Vec::new()
+        };
     }
     let mut out = Vec::new();
     let mut start = 0;
@@ -596,7 +608,7 @@ fn split_paragraph(line: &str) -> Vec<String> {
 
 fn push_piece(out: &mut Vec<String>, chars: &[char]) {
     let piece: String = chars.iter().collect::<String>().trim().to_string();
-    if !piece.is_empty() {
+    if !piece.is_empty() && is_speakable(&piece) {
         out.push(piece);
     }
 }
@@ -669,6 +681,19 @@ mod tests {
             vec![vec!["第一段。", "第二段。"], vec!["第三段。"]]
         );
         assert_eq!(book.segments, 3);
+    }
+
+    #[test]
+    fn punctuation_only_paragraphs_are_not_segments() {
+        let book = parse("第一段。\n\n……\n\n第二段。\n\n——\n\n***", "Book");
+        assert_eq!(texts(&book), vec![vec!["第一段。", "第二段。"]]);
+        assert_eq!(book.segments, 2);
+    }
+
+    #[test]
+    fn ellipsis_inside_a_sentence_is_kept() {
+        let book = parse("他说……然后走了。\n\n1984 年。", "Book");
+        assert_eq!(texts(&book), vec![vec!["他说……然后走了。", "1984 年。"]]);
     }
 
     #[test]
