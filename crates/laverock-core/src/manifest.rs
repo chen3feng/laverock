@@ -724,18 +724,15 @@ impl Manifest {
             EngineKind::VoxCpm2 => crate::VOXCPM2_MAX_REFERENCE_SECS,
             EngineKind::LongCat => 10.0,
             // CosyVoice3's zero-shot frontend takes up to 30 s of prompt
-            // audio. Cutting a single take below its recorded length keeps
-            // the full transcript, and a transcript longer than the audio
-            // makes the model recite the prompt instead of the target text
-            // (a 29 s reference cut at 15 s did exactly that). 30 s keeps
-            // the whole clip, so the stored transcript stays aligned.
+            // audio.
             EngineKind::CosyVoice => 30.0,
             // Qwen3-TTS conditions on the reference audio and its transcript
-            // together. The same mismatch applies: a 29 s 豆包 reference cut
-            // at 15 s made the model speak the rest of the reference poem
-            // ("…玉门关…古来征战几人回") before every target sentence. Keep
-            // the clip whole so the ICL prompt stays self-consistent.
-            EngineKind::Qwen3Tts => 30.0,
+            // together, but a long reference also eats the model's output
+            // budget: with a 29 s prompt, 0.6B Base stopped mid-word (the
+            // final "realize" came out as "real"). The common 15 s ceiling
+            // leaves room for the target text. A take cut to it is
+            // re-transcribed, so the ICL audio/transcript pair still matches.
+            EngineKind::Qwen3Tts => 15.0,
             EngineKind::Music | EngineKind::Stt => 0.0,
             _ => 15.0,
         }
@@ -2474,9 +2471,7 @@ mod tests {
         .expect("cosyvoice manifest");
         let cfg = cosy.cosyvoice.as_ref().expect("cosyvoice section");
         assert_eq!(cfg.guidance, Some(1.2));
-        // The zero-shot frontend accepts a 30 s prompt, and the stored
-        // transcript covers the whole clip; trimming it lower would send
-        // more text than audio and make the model recite the prompt.
+        // The zero-shot frontend accepts a 30 s prompt.
         assert_eq!(cosy.reference_limit_secs(), 30.0);
 
         let qwen: Manifest = serde_json::from_str(
@@ -2484,9 +2479,10 @@ mod tests {
                 "qwen3tts":{"binary":"/b","model":"/m","mode":"clone"}}"#,
         )
         .expect("qwen3tts manifest");
-        // Same reason as CosyVoice: the ICL prompt pairs the reference audio
-        // with its transcript, so a 29 s clip must not be cut to 15 s.
-        assert_eq!(qwen.reference_limit_secs(), 30.0);
+        // A 29 s reference left too little output budget and the model
+        // stopped mid-word; 15 s leaves room, and a cut take is
+        // re-transcribed so the ICL prompt stays aligned.
+        assert_eq!(qwen.reference_limit_secs(), 15.0);
 
         let params = cosy.parameters_or_defaults();
         let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
