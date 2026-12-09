@@ -637,7 +637,11 @@ struct PreviewRequest {
     /// Ad-hoc pronunciation overrides for this audition only.
     #[serde(default)]
     pronunciations: Vec<laverock_core::pronounce::Replacement>,
-    /// Skip the global table for this audition.
+    /// The editor's book-wide table (possibly unsaved). It applies after the
+    /// global table and before the segment's own entries.
+    #[serde(default)]
+    book_pronunciations: Vec<laverock_core::pronounce::Replacement>,
+    /// Skip the global and book-wide tables for this audition.
     #[serde(default)]
     ignore_global_pronounce: bool,
 }
@@ -694,11 +698,17 @@ async fn preview_segment(
     let default_voice = book.voice_id.clone();
     let raw_params = body.params.clone();
     let ignore_global = body.ignore_global_pronounce;
+    let mut book_pronunciations = body.book_pronunciations;
     let mut pronunciations = body.pronunciations;
+    laverock_core::pronounce::sanitize(&mut book_pronunciations);
     laverock_core::pronounce::sanitize(&mut pronunciations);
     let global = state.settings.get().pronunciation_list();
-    let pronunciations =
-        laverock_core::pronounce::combine(&global, &pronunciations, !ignore_global);
+    let pronunciations = if ignore_global {
+        pronunciations
+    } else {
+        let book_level = laverock_core::pronounce::combine(&global, &book_pronunciations, true);
+        laverock_core::pronounce::combine(&book_level, &pronunciations, true)
+    };
     let audio = tokio::task::spawn_blocking(move || {
         let defaults = manager.manifest_defaults(&engine_id)?;
         let params = audiobooks::synthesis_params(&manager, &engine_id, &raw_params)?;

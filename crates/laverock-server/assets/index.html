@@ -398,6 +398,11 @@
   .book-seg-pron[open] summary { margin-bottom: 6px; }
   .book-seg-pron-text { min-height: 40px; padding: 7px 10px; font-size: 12.5px; }
   .book-seg-pron .hint { margin-top: 4px; }
+  .book-pron { margin-top: 14px; }
+  .book-pron summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
+  .book-pron[open] summary { margin-bottom: 6px; }
+  #bookPronText { min-height: 48px; padding: 7px 10px; font-size: 12.5px; }
+  .book-pron .hint { margin-top: 4px; }
   .book-seg-controls {
     display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
     font-size: 12.5px; color: var(--muted);
@@ -1159,6 +1164,12 @@
               <input id="bookChapterGap" type="number" min="0" max="10000" step="100" />
             </div>
           </div>
+
+          <details class="book-pron" id="bookPron">
+            <summary><span data-i18n="audiobooks.pronounce.book">全书发音替换</span> <span class="hint" id="bookPronCount"></span></summary>
+            <textarea id="bookPronText" rows="3" data-i18n-ph="audiobooks.pronounce.book_ph"></textarea>
+            <div class="hint" data-i18n="audiobooks.pronounce.book_hint"></div>
+          </details>
 
           <div class="book-chapters" id="bookChapters"></div>
           <button class="ghost small" id="bookAddChapter" type="button" data-i18n="audiobooks.add_chapter">＋ 添加章节</button>
@@ -2278,8 +2289,11 @@ addI18n({
     'audiobooks.segment.gain': '音量 (dB)',
     'audiobooks.segment.pronounce': '发音替换',
     'audiobooks.segment.pronounce_ph': '都城 => dū chéng',
-    'audiobooks.segment.pronounce_hint': '每行一条「原文 => 替换」，右侧可写同音字或带声调拼音；正文里也可内联写「都{dū}城」。以 # 开头的行是注释。设置页的全局表会先应用，这里相同的「原文」会覆盖它。只影响这一段的合成，界面仍显示原文。',
-    'audiobooks.segment.ignore_global': '忽略全局替换表',
+    'audiobooks.segment.pronounce_hint': '每行一条「原文 => 替换」，右侧可写同音字或带声调拼音；正文里也可内联写「都{dū}城」。以 # 开头的行是注释。设置页的全局表和本书的表会先应用，这里相同的「原文」会覆盖它们。只影响这一段的合成，界面仍显示原文。',
+    'audiobooks.segment.ignore_global': '忽略全局和本书替换表',
+    'audiobooks.pronounce.book': '全书发音替换',
+    'audiobooks.pronounce.book_ph': '章诒和 => 章怡和',
+    'audiobooks.pronounce.book_hint': '每行一条「原文 => 替换」，对本书所有段落生效。优先级：段落 > 本书 > 设置页全局表。只影响合成，界面仍显示原文。',
     'audiobooks.segment.play': '播放这一段',
     'audiobooks.segment.preview': '合成并试听这一段（不保存）',
     'audiobooks.segment.preview_empty': '这一段还没有文字。',
@@ -2386,8 +2400,11 @@ addI18n({
     'audiobooks.segment.gain': 'Gain (dB)',
     'audiobooks.segment.pronounce': 'Pronunciation overrides',
     'audiobooks.segment.pronounce_ph': '都城 => dū chéng',
-    'audiobooks.segment.pronounce_hint': 'One “original => replacement” per line; the right side may be a homophone or toned pinyin. You can also annotate inline as 都{dū}城. Lines starting with # are comments. The global table from Settings applies first; an entry here with the same original wins. Only this segment’s synthesis changes; the UI keeps the original.',
-    'audiobooks.segment.ignore_global': 'Ignore the global table',
+    'audiobooks.segment.pronounce_hint': 'One “original => replacement” per line; the right side may be a homophone or toned pinyin. You can also annotate inline as 都{dū}城. Lines starting with # are comments. The global table from Settings and this book’s table apply first; an entry here with the same original wins. Only this segment’s synthesis changes; the UI keeps the original.',
+    'audiobooks.segment.ignore_global': 'Ignore global and book tables',
+    'audiobooks.pronounce.book': 'Book pronunciation overrides',
+    'audiobooks.pronounce.book_ph': '章诒和 => 章怡和',
+    'audiobooks.pronounce.book_hint': 'One “original => replacement” per line, applied to every segment of this book. Precedence: segment > book > the global table in Settings. Only synthesis changes; the UI keeps the original.',
     'audiobooks.segment.play': 'Play this segment',
     'audiobooks.segment.preview': 'Synthesize and preview this segment (not saved)',
     'audiobooks.segment.preview_empty': 'This segment has no text yet.',
@@ -8101,6 +8118,39 @@ function invalidateBookAudio({ all = false } = {}) {
   }
 }
 
+// A book-wide pronunciation change reaches every segment that has not opted
+// out, exactly like a global-table change on the server.
+function invalidateBookPronunciations() {
+  if (!bookDraft) return;
+  for (const chapter of bookDraft.chapters) {
+    for (const segment of chapter.segments) {
+      if (!segment.ignore_global_pronounce) markBookSegmentStale(segment);
+    }
+  }
+  for (const row of document.querySelectorAll('#bookChapters .book-seg')) {
+    const segment = findBookDraftSegment(row.dataset.id);
+    if (!segment || segment.status !== 'pending') continue;
+    const pill = row.querySelector('.pill');
+    if (pill) {
+      pill.className = 'pill';
+      pill.textContent = bookStatusLabel('pending');
+    }
+    const duration = row.querySelector('.book-seg-head .hint');
+    if (duration) duration.textContent = '';
+    const play = row.querySelector('.seg-play');
+    if (play) play.hidden = true;
+  }
+  syncBookSynthButton();
+}
+
+// Mirror the draft's book-wide table into the editor controls.
+function syncBookPronunciation() {
+  const list = (bookDraft && bookDraft.pronunciations) || [];
+  $('bookPronText').value = formatPronunciations(list);
+  $('bookPronCount').textContent = list.length ? `(${list.length})` : '';
+  if (list.length) $('bookPron').open = true;
+}
+
 // A segment saved by a running job is playable right away: update the draft
 // and its row in place, instead of waiting for the whole book to finish.
 function applyBookSegmentDone(id, duration, path) {
@@ -8675,6 +8725,7 @@ function openBook(book) {
   renderBookEngineParams(bookEngineId(), bookDraft.params);
   $('bookParagraphGap').value = book.paragraph_gap_ms;
   $('bookChapterGap').value = book.chapter_gap_ms;
+  syncBookPronunciation();
   $('bookSynthStatus').textContent = '';
   $('bookSynthProgress').hidden = true;
   renderBookChapters();
@@ -9061,6 +9112,7 @@ function collectBookEditor() {
   bookDraft.effect_preset = $('bookPreset').value;
   bookDraft.paragraph_gap_ms = Math.max(0, Number($('bookParagraphGap').value) || 0);
   bookDraft.chapter_gap_ms = Math.max(0, Number($('bookChapterGap').value) || 0);
+  bookDraft.pronunciations = parsePronunciations($('bookPronText').value);
 
   const previous = new Map();
   const previousChapters = new Map();
@@ -9122,6 +9174,7 @@ function bookBody() {
     engine_id: bookDraft.engine_id,
     voice_id: bookDraft.voice_id,
     params: bookDraft.params,
+    pronunciations: bookDraft.pronunciations || [],
     effect_preset: bookDraft.effect_preset,
     paragraph_gap_ms: bookDraft.paragraph_gap_ms,
     chapter_gap_ms: bookDraft.chapter_gap_ms,
@@ -9156,6 +9209,7 @@ async function saveBook(silent = false) {
   $('bookTitle').value = saved.name;
   $('bookParagraphGap').value = saved.paragraph_gap_ms;
   $('bookChapterGap').value = saved.chapter_gap_ms;
+  syncBookPronunciation();
   // The rows already show what was saved; only the header totals and the
   // Generate button depend on counts. Re-rendering every row here made
   // "Generate all" pause for seconds before the job even started.
@@ -9175,6 +9229,7 @@ async function reloadCurrentBook() {
   $('bookTitle').value = currentBook.name;
   $('bookParagraphGap').value = currentBook.paragraph_gap_ms;
   $('bookChapterGap').value = currentBook.chapter_gap_ms;
+  syncBookPronunciation();
   renderBookChapters();
   renderBookExport();
 }
@@ -9243,6 +9298,7 @@ async function previewSegment(chapterIndex, index, button) {
           trim: segment.trim,
           gain_db: segment.gain_db,
           pronunciations: segment.pronunciations || [],
+          book_pronunciations: bookDraft.pronunciations || [],
           ignore_global_pronounce: !!segment.ignore_global_pronounce,
         }),
       },
@@ -9772,6 +9828,11 @@ function markBookParamsStale(collect) {
 }
 $('bookEngineParams').addEventListener('input', () => markBookParamsStale(false));
 $('bookEngineParams').addEventListener('change', () => markBookParamsStale(true));
+$('bookPronText').addEventListener('input', () => {
+  const list = parsePronunciations($('bookPronText').value);
+  $('bookPronCount').textContent = list.length ? `(${list.length})` : '';
+  invalidateBookPronunciations();
+});
 $('bookSave').onclick = () => {
   saveBook().catch((e) => toast(t('audiobooks.save_failed') + e.message, true));
 };

@@ -95,6 +95,39 @@ function invalidateBookAudio({ all = false } = {}) {
   }
 }
 
+// A book-wide pronunciation change reaches every segment that has not opted
+// out, exactly like a global-table change on the server.
+function invalidateBookPronunciations() {
+  if (!bookDraft) return;
+  for (const chapter of bookDraft.chapters) {
+    for (const segment of chapter.segments) {
+      if (!segment.ignore_global_pronounce) markBookSegmentStale(segment);
+    }
+  }
+  for (const row of document.querySelectorAll('#bookChapters .book-seg')) {
+    const segment = findBookDraftSegment(row.dataset.id);
+    if (!segment || segment.status !== 'pending') continue;
+    const pill = row.querySelector('.pill');
+    if (pill) {
+      pill.className = 'pill';
+      pill.textContent = bookStatusLabel('pending');
+    }
+    const duration = row.querySelector('.book-seg-head .hint');
+    if (duration) duration.textContent = '';
+    const play = row.querySelector('.seg-play');
+    if (play) play.hidden = true;
+  }
+  syncBookSynthButton();
+}
+
+// Mirror the draft's book-wide table into the editor controls.
+function syncBookPronunciation() {
+  const list = (bookDraft && bookDraft.pronunciations) || [];
+  $('bookPronText').value = formatPronunciations(list);
+  $('bookPronCount').textContent = list.length ? `(${list.length})` : '';
+  if (list.length) $('bookPron').open = true;
+}
+
 // A segment saved by a running job is playable right away: update the draft
 // and its row in place, instead of waiting for the whole book to finish.
 function applyBookSegmentDone(id, duration, path) {
@@ -669,6 +702,7 @@ function openBook(book) {
   renderBookEngineParams(bookEngineId(), bookDraft.params);
   $('bookParagraphGap').value = book.paragraph_gap_ms;
   $('bookChapterGap').value = book.chapter_gap_ms;
+  syncBookPronunciation();
   $('bookSynthStatus').textContent = '';
   $('bookSynthProgress').hidden = true;
   renderBookChapters();
@@ -1055,6 +1089,7 @@ function collectBookEditor() {
   bookDraft.effect_preset = $('bookPreset').value;
   bookDraft.paragraph_gap_ms = Math.max(0, Number($('bookParagraphGap').value) || 0);
   bookDraft.chapter_gap_ms = Math.max(0, Number($('bookChapterGap').value) || 0);
+  bookDraft.pronunciations = parsePronunciations($('bookPronText').value);
 
   const previous = new Map();
   const previousChapters = new Map();
@@ -1116,6 +1151,7 @@ function bookBody() {
     engine_id: bookDraft.engine_id,
     voice_id: bookDraft.voice_id,
     params: bookDraft.params,
+    pronunciations: bookDraft.pronunciations || [],
     effect_preset: bookDraft.effect_preset,
     paragraph_gap_ms: bookDraft.paragraph_gap_ms,
     chapter_gap_ms: bookDraft.chapter_gap_ms,
@@ -1150,6 +1186,7 @@ async function saveBook(silent = false) {
   $('bookTitle').value = saved.name;
   $('bookParagraphGap').value = saved.paragraph_gap_ms;
   $('bookChapterGap').value = saved.chapter_gap_ms;
+  syncBookPronunciation();
   // The rows already show what was saved; only the header totals and the
   // Generate button depend on counts. Re-rendering every row here made
   // "Generate all" pause for seconds before the job even started.
@@ -1169,6 +1206,7 @@ async function reloadCurrentBook() {
   $('bookTitle').value = currentBook.name;
   $('bookParagraphGap').value = currentBook.paragraph_gap_ms;
   $('bookChapterGap').value = currentBook.chapter_gap_ms;
+  syncBookPronunciation();
   renderBookChapters();
   renderBookExport();
 }
@@ -1237,6 +1275,7 @@ async function previewSegment(chapterIndex, index, button) {
           trim: segment.trim,
           gain_db: segment.gain_db,
           pronunciations: segment.pronunciations || [],
+          book_pronunciations: bookDraft.pronunciations || [],
           ignore_global_pronounce: !!segment.ignore_global_pronounce,
         }),
       },
@@ -1766,6 +1805,11 @@ function markBookParamsStale(collect) {
 }
 $('bookEngineParams').addEventListener('input', () => markBookParamsStale(false));
 $('bookEngineParams').addEventListener('change', () => markBookParamsStale(true));
+$('bookPronText').addEventListener('input', () => {
+  const list = parsePronunciations($('bookPronText').value);
+  $('bookPronCount').textContent = list.length ? `(${list.length})` : '';
+  invalidateBookPronunciations();
+});
 $('bookSave').onclick = () => {
   saveBook().catch((e) => toast(t('audiobooks.save_failed') + e.message, true));
 };

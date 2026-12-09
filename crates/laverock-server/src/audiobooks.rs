@@ -112,7 +112,7 @@ pub struct AudiobookSegment {
     /// changed list invalidates the cached audio like any other edit.
     #[serde(default)]
     pub pronunciations: Vec<Replacement>,
-    /// Skip the settings page's global pronunciation table for this segment.
+    /// Skip the global and book-wide pronunciation tables for this segment.
     #[serde(default)]
     pub ignore_global_pronounce: bool,
     /// Server-owned: relative path of the generated WAV.
@@ -192,6 +192,12 @@ pub struct Audiobook {
     /// resolved to typed values when a segment is synthesized.
     #[serde(default)]
     pub params: std::collections::BTreeMap<String, String>,
+    /// `原文 => 替换` entries applied to every segment of this book. The
+    /// global table comes first, these entries override it, and a segment's
+    /// own list overrides both. A changed list invalidates the audio of the
+    /// segments that still use the book-wide tables.
+    #[serde(default)]
+    pub pronunciations: Vec<Replacement>,
     /// Saved effect preset applied to every generated segment. Empty means
     /// no chain; changing it invalidates the cached segment audio.
     #[serde(default)]
@@ -235,6 +241,8 @@ pub struct Update {
     #[serde(default)]
     pub params: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default)]
+    pub pronunciations: Option<Vec<Replacement>>,
+    #[serde(default)]
     pub effect_preset: Option<String>,
     #[serde(default)]
     pub paragraph_gap_ms: Option<u32>,
@@ -264,6 +272,7 @@ impl AudiobookStore {
             engine_id: clean_id(engine_id),
             voice_id: clean_id(voice_id),
             params: std::collections::BTreeMap::new(),
+            pronunciations: Vec::new(),
             effect_preset: String::new(),
             paragraph_gap_ms: default_paragraph_gap(),
             chapter_gap_ms: default_chapter_gap(),
@@ -321,6 +330,15 @@ impl AudiobookStore {
             .voice_id
             .as_deref()
             .is_some_and(|voice| clean_id(voice) != book.voice_id);
+        // Book-wide overrides reach every segment that does not opt out of
+        // the global table, so a change invalidates exactly those segments.
+        let mut next_pronunciations = patch.pronunciations.clone();
+        if let Some(list) = next_pronunciations.as_mut() {
+            laverock_core::pronounce::sanitize(list);
+        }
+        let pronunciations_changed = next_pronunciations
+            .as_ref()
+            .is_some_and(|list| *list != book.pronunciations);
 
         if let Some(name) = patch.name.as_deref() {
             book.name = clean_name(name)?;
@@ -337,6 +355,9 @@ impl AudiobookStore {
             // Parameters are engine-specific; a switch without new values
             // must not leave the old engine's keys behind.
             book.params.clear();
+        }
+        if let Some(list) = next_pronunciations {
+            book.pronunciations = list;
         }
         if let Some(preset) = patch.effect_preset.as_deref() {
             book.effect_preset = clean_id(preset);
@@ -356,6 +377,7 @@ impl AudiobookStore {
                 &mut chapters,
                 engine_changed || preset_changed || params_changed,
                 voice_changed,
+                pronunciations_changed,
             );
             book.chapters = chapters;
         } else if engine_changed || preset_changed || params_changed {
@@ -364,6 +386,9 @@ impl AudiobookStore {
         } else if voice_changed {
             let dir = self.dir(id)?;
             clear_inherited_voice_audio(&dir, &mut book.chapters);
+        } else if pronunciations_changed {
+            let dir = self.dir(id)?;
+            clear_book_pronunciation_audio(&dir, &mut book.chapters);
         }
         book.revision += 1;
         book.updated_at = now_secs();
@@ -763,6 +788,22 @@ fn mark_force_targets_pending(book: &mut Audiobook, targets: &[(usize, usize)]) 
     }
 }
 
+/// Effective pronunciation table for one segment: the global table first,
+/// then the book's table, then the segment's own entries, each level winning
+/// over the previous one on the same `from`. A segment that opted out uses
+/// only its own entries.
+fn segment_pronunciations(
+    global: &[Replacement],
+    book: &[Replacement],
+    segment: &AudiobookSegment,
+) -> Vec<Replacement> {
+    if segment.ignore_global_pronounce {
+        return segment.pronunciations.clone();
+    }
+    let book_level = laverock_core::pronounce::combine(global, book, true);
+    laverock_core::pronounce::combine(&book_level, &segment.pronunciations, true)
+}
+
 /// Synthesize the segments with text that still lack finished audio (or only
 /// `only`) into `segments/<id>.mp3`. A run with no explicit list resumes:
 /// segments already marked done are skipped, unless `force` is set, which
@@ -821,13 +862,8 @@ pub fn synthesize(
         progress(step, total);
         let (segment_id, audio) = {
             let segment = &book.chapters[chapter].segments[segment_index];
-            // The global table applies first; this segment's own entries win
-            // on the same `from`, and the checkbox can skip the global table.
-            let pronunciations = laverock_core::pronounce::combine(
-                global_pronunciations,
-                &segment.pronunciations,
-                !segment.ignore_global_pronounce,
-            );
+            let pronunciations =
+                segment_pronunciations(global_pronunciations, &book.pronunciations, segment);
             let audio = match synthesize_segment(
                 manager,
                 profiles,
@@ -1214,6 +1250,7 @@ fn keep_generated_audio(
     new: &mut [Chapter],
     invalidate_all: bool,
     default_voice_changed: bool,
+    book_pronunciations_changed: bool,
 ) {
     let previous: HashMap<&str, &AudiobookSegment> = old
         .iter()
@@ -1229,6 +1266,7 @@ fn keep_generated_audio(
         let prev = previous.get(segment.id.as_str()).copied();
         let same = !invalidate_all
             && !(default_voice_changed && segment.voice_id.is_empty())
+            && !(book_pronunciations_changed && !segment.ignore_global_pronounce)
             && prev.is_some_and(|prev| {
                 prev.text == segment.text
                     && prev.voice_id == segment.voice_id
@@ -1276,6 +1314,21 @@ fn clear_generated_audio(dir: &Path, chapters: &mut [Chapter]) {
     for segment in chapters
         .iter_mut()
         .flat_map(|chapter| chapter.segments.iter_mut())
+    {
+        segment.tts_path.clear();
+        segment.tts_duration = 0.0;
+        segment.status = default_status();
+        remove_segment_files(dir, &segment.id, None);
+    }
+}
+
+/// Invalidate only the segments that still use the book-wide pronunciation
+/// tables. A segment that opted out of the global table is unaffected.
+fn clear_book_pronunciation_audio(dir: &Path, chapters: &mut [Chapter]) {
+    for segment in chapters
+        .iter_mut()
+        .flat_map(|chapter| chapter.segments.iter_mut())
+        .filter(|segment| !segment.ignore_global_pronounce)
     {
         segment.tts_path.clear();
         segment.tts_duration = 0.0;
@@ -1615,6 +1668,92 @@ mod tests {
         assert_eq!(ignored.chapters[0].segments[0].status, "pending");
 
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn changing_the_book_pronunciations_invalidates_segments_that_use_them() {
+        let (store, dir) = store("book-pronounce");
+        let mut book = store.create("Book", "", "").unwrap();
+        let chapters = || {
+            vec![chapter(
+                "c1",
+                "One",
+                vec![
+                    segment("s1", "章诒和"),
+                    AudiobookSegment {
+                        id: "s2".into(),
+                        text: "章诒和".into(),
+                        ignore_global_pronounce: true,
+                        ..AudiobookSegment::default()
+                    },
+                ],
+            )]
+        };
+        book = store
+            .update(
+                &book.id,
+                Update {
+                    chapters: Some(chapters()),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        for id in ["s1", "s2"] {
+            write_audio(&store, &mut book, id, &[0.1; 800]);
+        }
+
+        let updated = store
+            .update(
+                &book.id,
+                Update {
+                    pronunciations: Some(vec![Replacement {
+                        from: "章诒和".into(),
+                        to: "章怡和".into(),
+                    }]),
+                    chapters: Some(chapters()),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.pronunciations.len(), 1);
+        assert!(updated.chapters[0].segments[0].tts_path.is_empty());
+        assert_eq!(updated.chapters[0].segments[0].status, "pending");
+        // The segment that opted out of the book-wide tables keeps its audio.
+        assert!(!updated.chapters[0].segments[1].tts_path.is_empty());
+        assert_eq!(updated.chapters[0].segments[1].status, "done");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pronunciation_precedence_is_global_then_book_then_segment() {
+        let entry = |from: &str, to: &str| Replacement {
+            from: from.into(),
+            to: to.into(),
+        };
+        let global = vec![entry("a", "g"), entry("b", "g")];
+        let book = vec![entry("b", "b"), entry("c", "b")];
+        let segment = AudiobookSegment {
+            pronunciations: vec![entry("c", "s")],
+            ..AudiobookSegment::default()
+        };
+        let merged = segment_pronunciations(&global, &book, &segment);
+        let map: std::collections::HashMap<_, _> = merged
+            .iter()
+            .map(|e| (e.from.as_str(), e.to.as_str()))
+            .collect();
+        assert_eq!(map.get("a"), Some(&"g"));
+        assert_eq!(map.get("b"), Some(&"b"));
+        assert_eq!(map.get("c"), Some(&"s"));
+
+        let opted_out = AudiobookSegment {
+            ignore_global_pronounce: true,
+            ..segment
+        };
+        assert_eq!(
+            segment_pronunciations(&global, &book, &opted_out),
+            vec![entry("c", "s")]
+        );
     }
 
     #[test]
