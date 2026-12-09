@@ -730,6 +730,12 @@ impl Manifest {
             // (a 29 s reference cut at 15 s did exactly that). 30 s keeps
             // the whole clip, so the stored transcript stays aligned.
             EngineKind::CosyVoice => 30.0,
+            // Qwen3-TTS conditions on the reference audio and its transcript
+            // together. The same mismatch applies: a 29 s 豆包 reference cut
+            // at 15 s made the model speak the rest of the reference poem
+            // ("…玉门关…古来征战几人回") before every target sentence. Keep
+            // the clip whole so the ICL prompt stays self-consistent.
+            EngineKind::Qwen3Tts => 30.0,
             EngineKind::Music | EngineKind::Stt => 0.0,
             _ => 15.0,
         }
@@ -2472,6 +2478,15 @@ mod tests {
         // transcript covers the whole clip; trimming it lower would send
         // more text than audio and make the model recite the prompt.
         assert_eq!(cosy.reference_limit_secs(), 30.0);
+
+        let qwen: Manifest = serde_json::from_str(
+            r#"{"id":"qwen3tts","kind":"qwen3tts","name":"q",
+                "qwen3tts":{"binary":"/b","model":"/m","mode":"clone"}}"#,
+        )
+        .expect("qwen3tts manifest");
+        // Same reason as CosyVoice: the ICL prompt pairs the reference audio
+        // with its transcript, so a 29 s clip must not be cut to 15 s.
+        assert_eq!(qwen.reference_limit_secs(), 30.0);
 
         let params = cosy.parameters_or_defaults();
         let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();

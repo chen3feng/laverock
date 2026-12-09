@@ -497,6 +497,10 @@ pub struct CombinedReference {
     pub used: usize,
     /// Captures left out because the clip already reached the limit.
     pub dropped: usize,
+    /// Whether `wav` was cut inside a take. The take's stored transcript
+    /// then describes more audio than the clip and must be re-derived
+    /// before an engine conditions on the pair.
+    pub trimmed: bool,
 }
 
 /// Join captures, in the order given, into one reference clip of at most
@@ -528,6 +532,7 @@ pub fn combine(clips: &[(CaptureMeta, Vec<u8>)], max_secs: f32) -> Result<Combin
     let mut samples: Vec<f32> = Vec::new();
     let mut texts: Vec<&str> = Vec::new();
     let mut used = 0usize;
+    let mut trimmed = false;
     for ((meta, _), clip) in clips.iter().zip(decoded.iter()) {
         let secs = clip.len() as f32 / rate_f;
         if used > 0 && (samples.len() as f32 + gap.len() as f32) / rate_f + secs > max_secs {
@@ -540,6 +545,7 @@ pub fn combine(clips: &[(CaptureMeta, Vec<u8>)], max_secs: f32) -> Result<Combin
             // A single long take is cut at the limit, at a quiet point.
             let cut = trim_reference(clip, rate, max_secs);
             samples.extend_from_slice(&cut);
+            trimmed = true;
         } else {
             samples.extend_from_slice(clip);
         }
@@ -554,6 +560,7 @@ pub fn combine(clips: &[(CaptureMeta, Vec<u8>)], max_secs: f32) -> Result<Combin
         text: texts.join(" "),
         used,
         dropped: clips.len() - used,
+        trimmed,
     })
 }
 

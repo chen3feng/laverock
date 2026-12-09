@@ -125,7 +125,25 @@ async fn main() {
     };
 
     let manager = Arc::new(EngineManager::open_all(models_dirs.clone()).expect("scan models dir"));
-    let profiles = Arc::new(ProfileStore::open(&data_dir).expect("open data dir"));
+    // Created before the voice store: when an engine's reference limit cuts
+    // a take, the store re-transcribes the cut clip so the transcript an
+    // engine receives still describes its audio. Without a recognizer the
+    // stored transcript is kept.
+    let transcriber = Arc::new(laverock_core::Transcriber::new_all(models_dirs.clone()));
+    let reference_transcriber: Option<Arc<profiles::ReferenceTranscriber>> =
+        transcriber.available().then(|| {
+            let transcriber = transcriber.clone();
+            Arc::new(move |wav: &[u8]| transcriber.transcribe(wav, None))
+                as Arc<profiles::ReferenceTranscriber>
+        });
+    let transcriber_tag = transcriber
+        .model_info(None)
+        .map(|(id, _)| id)
+        .unwrap_or_default();
+    let profiles = Arc::new(
+        ProfileStore::open_with_transcriber(&data_dir, reference_transcriber, transcriber_tag)
+            .expect("open data dir"),
+    );
     // Voices saved before the recording library existed become one-take
     // voices. Idempotent, but only pay for it when there is something to do.
     let migrated = profiles.migrate_captures();
@@ -178,7 +196,7 @@ async fn main() {
         remote: remote.clone(),
         settings,
         models: model_service,
-        transcriber: Arc::new(laverock_core::Transcriber::new_all(models_dirs.clone())),
+        transcriber,
         jobs,
         synth_cache,
         lan: lan_tx,
