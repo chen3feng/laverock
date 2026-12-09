@@ -64,6 +64,11 @@ audio, because the result would no longer match.
 Each chapter has a title and an ordered list of segments. You can add,
 delete and move chapters, and add, duplicate or delete segments.
 
+Above the chapter list is **Book pronunciation overrides**: one
+`original => replacement` per line, applied to every segment of this book.
+Precedence is segment > book > the global table in Settings, with the more
+specific level winning on the same original.
+
 A segment carries:
 
 - **Text** — what is spoken.
@@ -71,17 +76,18 @@ A segment carries:
 - **Trim leading/trailing silence** — removes dead air around the segment.
 - **Gain (dB)** — a per-segment volume adjustment.
 - **Pronunciation overrides** — the same `original => replacement` syntax as
-  the Synthesize page, applied only to this segment. **Ignore the global
-  table** skips the global table for this segment.
+  the Synthesize page, applied only to this segment. **Ignore global and
+  book tables** makes this segment use only its own entries.
 - **Preview** — synthesizes and plays the segment without saving it.
 - **Re-generate this segment only** — after a text or voice change.
 
 Editing a segment's text, voice, trim, gain or overrides marks its cached
 audio stale. Changing the engine, its parameters or the effect preset marks
 every segment stale; changing the book's default voice marks the segments
-that inherit it (those without a voice of their own). Changing the global
-pronunciation table marks every segment in every book pending, because the
-spoken text may have changed.
+that inherit it (those without a voice of their own). Changing the book's
+pronunciation overrides only affects the segments that have not opted out;
+changing the global pronunciation table marks every segment in every book
+pending, because the spoken text may have changed.
 
 ## Generating
 
