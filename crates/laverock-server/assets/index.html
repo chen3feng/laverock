@@ -9071,30 +9071,74 @@ function bookSegmentRow(segment, chapterIndex, index) {
   pron.addEventListener('toggle', () => { if (pron.open) buildPron(); });
   if (pron.open) buildPron();
 
-  row.querySelector('.seg-preview').onclick = (e) => previewSegment(chapterIndex, index, e.currentTarget);
+  // A row's position can change without a rebuild (delete removes just its
+  // own row), so handlers resolve the index at click time.
+  const currentIndex = () => [...row.parentElement.querySelectorAll('.book-seg')].indexOf(row);
+  row.querySelector('.seg-preview').onclick = (e) =>
+    previewSegment(chapterIndex, currentIndex(), e.currentTarget);
   row.querySelector('.seg-play').onclick = () => playBookSegment(segment.id);
   row.querySelector('.seg-rerun').onclick = () => synthesizeBook([segment.id]);
-  row.querySelector('.seg-up').onclick = () => mutateBook(() => {
+  row.querySelector('.seg-up').onclick = () => {
+    const i = currentIndex();
+    const list = row.parentElement;
+    collectBookEditor();
     const segments = bookDraft.chapters[chapterIndex].segments;
-    [segments[index - 1], segments[index]] = [segments[index], segments[index - 1]];
-  });
-  row.querySelector('.seg-down').onclick = () => mutateBook(() => {
+    [segments[i - 1], segments[i]] = [segments[i], segments[i - 1]];
+    list.insertBefore(row, list.querySelectorAll('.book-seg')[i - 1]);
+    renumberBookRows(list);
+  };
+  row.querySelector('.seg-down').onclick = () => {
+    const i = currentIndex();
+    const list = row.parentElement;
+    collectBookEditor();
     const segments = bookDraft.chapters[chapterIndex].segments;
-    [segments[index + 1], segments[index]] = [segments[index], segments[index + 1]];
-  });
-  row.querySelector('.seg-copy').onclick = () => mutateBook(() => {
+    [segments[i + 1], segments[i]] = [segments[i], segments[i + 1]];
+    list.insertBefore(list.querySelectorAll('.book-seg')[i + 1], row);
+    renumberBookRows(list);
+  };
+  row.querySelector('.seg-copy').onclick = () => {
+    const i = currentIndex();
+    const list = row.parentElement;
+    collectBookEditor();
     const segments = bookDraft.chapters[chapterIndex].segments;
-    const copy = cloneBook(segments[index]);
+    const copy = cloneBook(segments[i]);
     copy.id = bookNewId('s');
     copy.tts_path = '';
     copy.tts_duration = 0;
     copy.status = 'pending';
-    segments.splice(index + 1, 0, copy);
-  });
-  row.querySelector('.seg-del').onclick = () => mutateBook(() => {
-    bookDraft.chapters[chapterIndex].segments.splice(index, 1);
-  });
+    segments.splice(i + 1, 0, copy);
+    const newRow = bookSegmentRow(copy, chapterIndex, i + 1);
+    list.insertBefore(newRow, row.nextSibling);
+    renumberBookRows(list);
+    syncBookMeta();
+  };
+  row.querySelector('.seg-del').onclick = () => {
+    const i = currentIndex();
+    const list = row.parentElement;
+    // Removing the focused delete button makes WebKit scroll the page to
+    // the top; drop focus first. Rebuilding the whole book for one deletion
+    // also flashes every chapter, so remove just this row.
+    const active = document.activeElement;
+    if (active && active !== document.body) active.blur();
+    const scrollY = window.scrollY;
+    collectBookEditor();
+    bookDraft.chapters[chapterIndex].segments.splice(i, 1);
+    row.remove();
+    renumberBookRows(list);
+    syncBookMeta();
+    if (scrollY > 0 && window.scrollY !== scrollY) window.scrollTo(0, scrollY);
+  };
   return row;
+}
+
+// Refresh row numbers and the move buttons after a row was removed in place.
+function renumberBookRows(list) {
+  const rows = [...list.querySelectorAll('.book-seg')];
+  rows.forEach((row, index) => {
+    row.querySelector('.seg-index').textContent = String(index + 1);
+    row.querySelector('.seg-up').disabled = index === 0;
+    row.querySelector('.seg-down').disabled = index === rows.length - 1;
+  });
 }
 
 function chapter_segment_count(chapterIndex) {
@@ -9164,8 +9208,16 @@ function collectBookEditor() {
 
 function mutateBook(fn) {
   collectBookEditor();
+  // WebKit scrolls the page to the top when the element that has focus is
+  // removed by the rebuild — and the focused element is the delete/move
+  // button the user just clicked. Drop focus first, then put the viewport
+  // back where it was in case the engine moved it anyway.
+  const active = document.activeElement;
+  if (active && active !== document.body) active.blur();
+  const scrollY = window.scrollY;
   fn(bookDraft);
   renderBookChapters();
+  if (scrollY > 0 && window.scrollY !== scrollY) window.scrollTo(0, scrollY);
 }
 
 function bookBody() {
