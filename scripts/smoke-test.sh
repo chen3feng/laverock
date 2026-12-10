@@ -6,8 +6,22 @@ set -euo pipefail
 BASE="${1:-http://127.0.0.1:8787}"
 MODEL="${2:-sherpa-onnx-zipvoice-distill-int8-zh-en-emilia}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DIR="$ROOT/models/$MODEL"
-OUT="$(mktemp -d)"
+
+# Git Bash's curl is a native Windows binary, and it only translates a POSIX
+# path to a native one when the path stands alone as an argument. A path
+# inside a form value (`audio=@/tmp/x;filename=note.wav`) reaches curl
+# verbatim and fails to open, so hand it native paths from the start.
+# cygpath is absent off Windows, where the paths are already native.
+native_path() { # native_path <path> -> a path the curl binary can open
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+DIR="$(native_path "$ROOT/models/$MODEL")"
+OUT="$(native_path "$(mktemp -d)")"
 trap 'rm -rf "$OUT"' EXIT
 
 pass=0
@@ -1045,36 +1059,41 @@ fi
 
 if want remote; then
 echo "remote access"
-PORT=$(echo "$BASE" | sed -n 's|.*:\([0-9][0-9]*\).*|\1|p')
-PORT=${PORT:-8787}
-LAN_IP=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')
-if [ -n "$LAN_IP" ]; then
-  curl -s -X POST "$BASE/api/settings/lan" -H 'Content-Type: application/json' \
-    -d '{"enabled":true}' >/dev/null
+# Ask the server for the URL it actually bound instead of guessing an
+# address. On Windows the usual probes (`ipconfig getifaddr`, `hostname -I`)
+# print usage text rather than an address, and the first local IPv4 can
+# belong to a virtual adapter the LAN listener never binds.
+lan_json=$(curl -s -X POST "$BASE/api/settings/lan" \
+  -H 'Content-Type: application/json' -d '{"enabled":true}' || true)
+lan_url=$(printf '%s' "$lan_json" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
+if [ -n "$lan_url" ]; then
   sleep 0.5
 
-  code=$(curl -sk -o /dev/null -w '%{http_code}' "https://$LAN_IP:$PORT/api/engines")
+  code=$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' \
+    "$lan_url/api/engines" || true)
   [ "$code" = "401" ] && ok "LAN requires pairing" || bad "LAN without token -> $code"
 
-  pair=$(curl -s -X POST "$BASE/api/pair/start")
-  pcode=$(echo "$pair" | sed -n 's/.*"code":"\([0-9]*\)".*/\1/p')
-  jar=$(mktemp)
-  curl -sk -c "$jar" -X POST "https://$LAN_IP:$PORT/api/pair/claim" \
+  pair=$(curl -s --max-time 10 -X POST "$BASE/api/pair/start" || true)
+  pcode=$(printf '%s' "$pair" | sed -n 's/.*"code":"\([0-9]*\)".*/\1/p')
+  jar=$(native_path "$(mktemp)")
+  curl -sk --max-time 10 -c "$jar" -X POST "$lan_url/api/pair/claim" \
     -H 'Content-Type: application/json' \
-    -d "{\"code\":\"$pcode\",\"device_name\":\"smoke-test\"}" >/dev/null
-  code=$(curl -sk -b "$jar" -o /dev/null -w '%{http_code}' "https://$LAN_IP:$PORT/api/engines")
+    -d "{\"code\":\"$pcode\",\"device_name\":\"smoke-test\"}" >/dev/null || true
+  code=$(curl -sk --max-time 10 -b "$jar" -o /dev/null -w '%{http_code}' \
+    "$lan_url/api/engines" || true)
   [ "$code" = "200" ] && ok "paired LAN access" || bad "paired LAN access -> $code"
   rm -f "$jar"
 
-  did=$(curl -s "$BASE/api/devices" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p' | head -1)
-  code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$BASE/api/devices/$did")
+  did=$(curl -s --max-time 10 "$BASE/api/devices" \
+    | sed -n 's/.*"id":"\([^"]*\)".*/\1/p' | head -1 || true)
+  code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' \
+    -X DELETE "$BASE/api/devices/$did" || true)
   [ "$code" = "204" ] && ok "revoke device" || bad "revoke device -> $code"
-
-  curl -s -X POST "$BASE/api/settings/lan" -H 'Content-Type: application/json' \
-    -d '{"enabled":false}' >/dev/null
 else
-  echo "  skip (no LAN address found)"
+  echo "  skip (LAN listener unavailable)"
 fi
+curl -s -X POST "$BASE/api/settings/lan" -H 'Content-Type: application/json' \
+  -d '{"enabled":false}' >/dev/null || true
 fi
 
 echo
