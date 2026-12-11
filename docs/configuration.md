@@ -48,7 +48,8 @@ synth-cache/       pieces of interrupted long-text runs (pruned after 7 days)
 jobs/              background-job artifacts (removed after a day)
 effect-presets.json named post-processing chains
 tls/               self-signed certificate for the LAN listener
-settings.json      download proxy, mirrors, UI language, workspace root
+settings.json      download proxy, mirrors, UI language, workspace root,
+                   models directory
 remote.json        paired phones (SHA-256 hashes, mode 0600)
 ```
 
@@ -62,6 +63,11 @@ the app's settings: models then live in `<workspace>/models` and venvs in
 `<workspace>/tools`. Voices and history stay in the data directory, so the
 workspace never contains the settings that define it. An explicit workspace
 also overrides `LAVEROCK_MODELS_DIR` / `LAVEROCK_TOOLS_DIR`.
+
+To change only the model library (for example to reuse models already
+downloaded on another drive), set **models directory**: it is used directly
+as the model root and wins over the workspace and `LAVEROCK_MODELS_DIR`,
+while venvs stay wherever the workspace or the default puts them.
 
 When `LAVEROCK_MODELS_DIR` lists several directories, they are layered: the
 first directory that provides an engine id wins, later copies are reported

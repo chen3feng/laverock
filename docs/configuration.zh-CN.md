@@ -45,7 +45,7 @@ synth-cache/       中断的长文本合成留下的分段（7 天后自动清�
 jobs/              后台任务产物（一天后清理）
 effect-presets.json 命名的后期效果链
 tls/               局域网监听使用的自签证书
-settings.json      下载代理、镜像、界面语言、工作区根目录
+settings.json      下载代理、镜像、界面语言、工作区根目录、模型目录
 remote.json        已配对手机（SHA-256 哈希，权限 0600）
 ```
 
@@ -57,6 +57,10 @@ remote.json        已配对手机（SHA-256 哈希，权限 0600）
 `<工作区>/models`、venv 位于 `<工作区>/tools`。声音和历史仍留在数据目录，因此
 工作区不会包含定义它自己的设置。显式设置的工作区也会覆盖
 `LAVEROCK_MODELS_DIR` / `LAVEROCK_TOOLS_DIR`。
+
+只想更换模型库（例如复用另一块磁盘上已下载的模型）时，填写 **模型目录**：
+该目录直接作为模型根目录，优先于工作区和 `LAVEROCK_MODELS_DIR`；venv 仍跟随
+工作区或默认位置。
 
 `LAVEROCK_MODELS_DIR` 列出多个目录时按顺序叠放：同一引擎 id 以靠前的目录为准，
 后面的副本在 `GET /api/engines` 中标记为 `shadowed` 且不会被加载；新的安装写入

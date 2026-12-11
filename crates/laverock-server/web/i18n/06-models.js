@@ -2,7 +2,8 @@ addI18n({
   zh: {
     'models.title': '模型',
     'models.sub': '每个模型都是 <code>models/&lt;id&gt;/engine.json</code> 描述的一个插件。',
-    'models.dir': '模型目录', 'models.scripts': '下载脚本',
+    'models.dir': '模型目录',
+    'models.dir.hint': '可在「设置 → 模型目录」中修改，保存后立即生效。',
     'models.paths.hint': '下载使用「设置 → 下载网络」中的代理与镜像；安装完成后引擎会自动刷新。',
     'models.desktop.only': '模型管理仅在电脑端可用',
     'models.desktop.hint': '手机上可以查看已安装的引擎并直接合成。安装新模型请在电脑上打开同一界面。',
@@ -22,7 +23,8 @@ addI18n({
   en: {
     'models.title': 'Models',
     'models.sub': 'Each model is a plugin described by <code>models/&lt;id&gt;/engine.json</code>.',
-    'models.dir': 'Models directory', 'models.scripts': 'Download scripts',
+    'models.dir': 'Models directory',
+    'models.dir.hint': 'Change it in Settings → Models directory; it applies immediately.',
     'models.paths.hint': 'Downloads use the proxy and mirrors under Settings → Downloads; the engine list refreshes when an install finishes.',
     'models.desktop.only': 'Model management is available on desktop only',
     'models.desktop.hint': 'On a phone you can view installed engines and synthesize. Install new models from the same screen on the computer.',

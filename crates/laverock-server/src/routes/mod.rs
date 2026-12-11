@@ -55,12 +55,34 @@ pub(crate) struct AppState {
     pub(crate) history: Arc<HistoryStore>,
     pub(crate) remote: Arc<RemoteState>,
     pub(crate) settings: Arc<SettingsStore>,
+    /// Launcher defaults for the storage paths, used when the settings
+    /// leave the workspace/models directories empty.
+    pub(crate) launcher_models: Vec<std::path::PathBuf>,
+    pub(crate) launcher_tools: Option<std::path::PathBuf>,
     pub(crate) models: Arc<ModelService>,
     pub(crate) transcriber: Arc<laverock_core::Transcriber>,
     pub(crate) jobs: Arc<JobStore>,
     pub(crate) synth_cache: Arc<crate::synth_cache::SegmentCacheStore>,
     pub(crate) lan: tokio::sync::mpsc::Sender<LanCmd>,
     pub(crate) port: u16,
+}
+
+impl AppState {
+    /// Re-resolve the storage paths from the saved settings and swap them
+    /// into the engine registry, the transcriber and the model service, so
+    /// editing the workspace/models directory applies without a restart.
+    /// Changing the roots releases loaded engines first, since their
+    /// manifests may live under the old ones.
+    pub(crate) fn apply_storage_settings(&self) -> Result<(), ApiError> {
+        let (models, tools) = self
+            .settings
+            .get()
+            .storage_paths(&self.launcher_models, self.launcher_tools.as_deref());
+        self.manager.set_roots(models.clone())?;
+        self.transcriber.set_roots(models.clone());
+        self.models.set_roots(models, tools);
+        Ok(())
+    }
 }
 
 tokio::task_local! {

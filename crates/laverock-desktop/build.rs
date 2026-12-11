@@ -8,6 +8,7 @@ fn main() {
             "pick_export_path",
             "clear_export_path",
             "save_export",
+            "pick_directory",
             "check_update",
             "install_update",
             "update_progress",

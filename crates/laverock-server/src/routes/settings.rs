@@ -115,12 +115,13 @@ fn settings_json(state: &AppState) -> serde_json::Value {
         "hf_endpoint": settings.hf_endpoint,
         "pip_index": settings.pip_index,
         "workspace_dir": settings.workspace_dir,
+        "models_dir": settings.models_dir,
         "ffmpeg_path": settings.ffmpeg_path,
         "ffmpeg_bin": ffmpeg_bin,
         "language": settings.language,
         "pronunciations": settings.pronunciations,
         "update_channel": settings.update_channel,
-        "models_dir": state.models.models_dir().display().to_string(),
+        "models_dir_effective": state.models.models_dir().display().to_string(),
         "tools_dir": state.models.tools_dir().map(|p| p.display().to_string()),
         "scripts_dir": state.models.scripts_dir().map(|p| p.display().to_string()),
     })
@@ -137,8 +138,13 @@ async fn set_settings(
     // A changed global table invalidates every audiobook segment's audio, so
     // the book shows pending instead of silently keeping stale audio. Compare
     // parsed lists so comment/whitespace edits do not wipe caches.
-    let changed = state.settings.get().pronunciation_list() != body.pronunciation_list();
-    state.settings.update(body)?;
+    let before = state.settings.get();
+    let changed = before.pronunciation_list() != body.pronunciation_list();
+    let saved = state.settings.update(body)?;
+    // Normalized paths: `~/models` and `/home/me/models` are the same place.
+    if saved.workspace_dir != before.workspace_dir || saved.models_dir != before.models_dir {
+        state.apply_storage_settings()?;
+    }
     if changed {
         // Invalidation is best effort: the settings are already saved, and a
         // disk error here should not make the UI think the save failed.

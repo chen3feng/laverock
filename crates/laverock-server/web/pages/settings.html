@@ -48,6 +48,12 @@
         <label for="workspaceDir" data-i18n="settings.workspace">工作区目录（可选）</label>
         <input type="text" id="workspaceDir" placeholder="~/Library/Application Support/sh.laverock.desktop" />
         <div class="hint" data-i18n="settings.workspace.hint">留空使用默认位置。设置后模型下载到「目录/models」、虚拟环境装到「目录/tools」，方便把大文件放到更大的磁盘；重启后生效。</div>
+        <label for="modelsDir" data-i18n="settings.models">模型目录（可选）</label>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input type="text" id="modelsDir" placeholder="E:\models" style="flex:1" />
+          <button id="pickModelsDir" type="button" class="ghost" data-i18n="settings.browse" hidden>浏览…</button>
+        </div>
+        <div class="hint" data-i18n="settings.models.hint">留空使用默认位置。设置后从这个目录读取模型，新下载的模型也安装到这里——各引擎文件夹直接位于该目录下，不需要再建 models 子目录。设置后优先于工作区目录；重启后生效。</div>
         <label for="ffmpegPath" data-i18n="settings.ffmpeg">ffmpeg 路径（可选）</label>
         <input type="text" id="ffmpegPath" placeholder="/opt/homebrew/bin/ffmpeg" />
         <div class="hint" id="ffmpegHint"></div>

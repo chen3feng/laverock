@@ -28,7 +28,16 @@ inference. Use them when the default endpoints are slow or unreachable.
 **Workspace directory** — optional. When set, models live in
 `<workspace>/models` and virtual environments in `<workspace>/tools`, so
 multi-gigabyte files can sit on a larger drive. Voices, history and projects
-stay in the data directory. The change takes effect after a restart.
+stay in the data directory. It applies immediately; loaded engines are
+unloaded and reload on next use.
+
+**Models directory** — optional. Points directly at the model library:
+engine folders sit inside it and new models install there. It wins over the
+workspace directory and `LAVEROCK_MODELS_DIR`, while virtual environments
+stay wherever the workspace or the default puts them. The desktop app shows
+a **Browse…** button; a browser or phone can only type the path. Useful for
+reusing a library already downloaded on another drive. It applies
+immediately; loaded engines are unloaded and reload on next use.
 
 **ffmpeg path** — optional. Point it at the `ffmpeg` executable or a
 directory containing `ffmpeg` and `ffprobe`. It is used for video and
@@ -103,7 +112,7 @@ release manifests are produced.
 ## Limits
 
 - Network, model and download settings are desktop-only.
-- The workspace change needs a restart.
+- Changing the workspace or models directory unloads loaded engines.
 - Global pronunciation changes invalidate existing audiobook audio; the next
   generation re-synthesizes it.
 - Update installation is a desktop feature; the browser build links to the

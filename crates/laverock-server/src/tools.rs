@@ -35,7 +35,9 @@ pub(crate) fn router() -> Router<AppState> {
 }
 
 fn discover(state: &AppState) -> Enhancer {
-    Enhancer::discover(state.models.models_dir(), state.models.tools_dir())
+    let models = state.models.models_dir();
+    let tools = state.models.tools_dir();
+    Enhancer::discover(&models, tools.as_deref())
 }
 
 /// `GET /api/tools` — which tools this installation can run.
@@ -107,8 +109,8 @@ async fn enhance(
     let worker = job.clone();
     let supervisor = job.clone();
     let lang = request_lang();
-    let models = state.models.models_dir().to_path_buf();
-    let tools = state.models.tools_dir().map(std::path::Path::to_path_buf);
+    let models = state.models.models_dir();
+    let tools = state.models.tools_dir();
 
     let handle = tokio::task::spawn_blocking(move || {
         worker.start();
