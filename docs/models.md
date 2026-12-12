@@ -59,8 +59,9 @@ SEEDVC_QUANT=f16 ./scripts/download-seedvc.sh             # ~3.6 GB conversion e
 
 Scripts honour the proxy and mirror settings from **Settings → Download
 network** (`HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`, `HF_ENDPOINT`,
-`PIP_INDEX_URL`); see [Configuration](configuration.md). On Windows, in-app
-installs need `bash` from Git for Windows.
+`PIP_INDEX_URL`); see [Configuration](configuration.md). On Windows, the
+first in-app install downloads a portable Git runtime (~70 MB, no separate
+Git install needed) and reuses it afterwards.
 
 Models are written to `<models dir>/<directory>/`. The models directory is
 `models/` when running from a source checkout, and the application-data
@@ -558,7 +559,7 @@ with a negative slope.
 | YuE2 3B / MiniMax Music 3 | 12 GB / 16 GB of physical memory; the Models page disables the install below that |
 | Python engines (LongCat, Ming, Chatterbox) | Python 3.10–3.12; the scripts create an isolated venv |
 | MOSS-TTS | macOS/Linux only (not offered on Windows); prebuilt runtime is downloaded; Python 3 for the one-time tokenizer conversion |
-| In-app installs on Windows | `bash` from Git for Windows |
+| In-app installs on Windows | The first install downloads a portable Git runtime (~70 MB); no manual Git install |
 
 Engines that need Python run in their own venv and never load code into the
 core process.

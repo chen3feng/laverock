@@ -122,5 +122,6 @@ WebM 用 Opus。软字幕依次使用 `mov_text`、SRT 与 WebVTT。导出按项
 
 打包后的桌面版在应用包内附带 `scripts/`（macOS 为 `Contents/Resources/scripts`，
 Windows/Linux 在可执行文件旁），下载内容、构建工具和 venv 放在用户数据目录，
-因此已安装的应用不会读取源码目录。Windows 上应用内安装模型需要 Git for Windows
-提供的 `bash`；下载脚本在各平台其余部分完全一致。
+因此已安装的应用不会读取源码目录。Windows 上首次应用内安装模型会自动把便携 Git
+运行库（约 70 MB，无需单独安装 Git）下载到工具目录，之后复用；下载脚本在各平台
+其余部分完全一致。
