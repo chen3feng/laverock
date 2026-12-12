@@ -19,6 +19,7 @@ mod ming3tts;
 mod modelspec;
 mod mosstts;
 mod onnx;
+mod process;
 pub mod pronounce;
 pub mod segment;
 mod task;
@@ -49,6 +50,7 @@ pub use manifest::{
 };
 pub use modelspec::ModelSpec;
 pub use onnx::model_variant;
+pub use process::hide_console;
 pub use task::TaskKind;
 pub use transcribe::{Transcriber, Transcript, TranscriptSegment};
 

@@ -5,6 +5,8 @@
 //! be read (process gone, restricted environment) the field is `None` and
 //! the UI falls back to the loaded/unloaded state alone.
 
+#[cfg(any(target_os = "macos", windows))]
+use laverock_core::hide_console;
 use laverock_core::EngineManager;
 use serde::Serialize;
 
@@ -70,10 +72,10 @@ pub fn rss_bytes(pid: u32) -> Option<u64> {
 /// RSS of `pid`, in bytes. macOS `ps` reports RSS in kilobytes.
 #[cfg(target_os = "macos")]
 pub fn rss_bytes(pid: u32) -> Option<u64> {
-    let output = std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
+    let mut cmd = std::process::Command::new("ps");
+    cmd.args(["-o", "rss=", "-p", &pid.to_string()]);
+    hide_console(&mut cmd);
+    let output = cmd.output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -88,10 +90,10 @@ pub fn rss_bytes(pid: u32) -> Option<u64> {
 /// as the last CSV column (`"12,345 K"`).
 #[cfg(windows)]
 pub fn rss_bytes(pid: u32) -> Option<u64> {
-    let output = std::process::Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-        .output()
-        .ok()?;
+    let mut cmd = std::process::Command::new("tasklist");
+    cmd.args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]);
+    hide_console(&mut cmd);
+    let output = cmd.output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -117,10 +119,10 @@ pub fn rss_bytes(_pid: u32) -> Option<u64> {
 /// means no gate rather than blocking the install.
 #[cfg(target_os = "macos")]
 pub fn total_memory_bytes() -> Option<u64> {
-    let output = std::process::Command::new("sysctl")
-        .args(["-n", "hw.memsize"])
-        .output()
-        .ok()?;
+    let mut cmd = std::process::Command::new("sysctl");
+    cmd.args(["-n", "hw.memsize"]);
+    hide_console(&mut cmd);
+    let output = cmd.output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -139,10 +141,10 @@ pub fn total_memory_bytes() -> Option<u64> {
 /// simply disables the memory gate.
 #[cfg(windows)]
 pub fn total_memory_bytes() -> Option<u64> {
-    let output = std::process::Command::new("wmic")
-        .args(["ComputerSystem", "get", "TotalPhysicalMemory", "/value"])
-        .output()
-        .ok()?;
+    let mut cmd = std::process::Command::new("wmic");
+    cmd.args(["ComputerSystem", "get", "TotalPhysicalMemory", "/value"]);
+    hide_console(&mut cmd);
+    let output = cmd.output().ok()?;
     if !output.status.success() {
         return None;
     }

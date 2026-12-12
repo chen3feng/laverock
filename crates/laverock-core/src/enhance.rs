@@ -21,6 +21,7 @@
 
 use crate::{
     audio::{decode_wav, encode_wav, resample_mono},
+    hide_console,
     i18n::{self, Key},
     Audio, CoreError, Result,
 };
@@ -387,8 +388,8 @@ impl Enhancer {
         let out_dir = dir.join("stems");
         let log = dir.join("audiocpp.log");
         let log_file = fs::File::create(&log)?;
-        let mut child = Command::new(&separator.cli)
-            .arg("--task")
+        let mut cmd = Command::new(&separator.cli);
+        cmd.arg("--task")
             .arg("sep")
             .arg("--family")
             .arg("bs_roformer")
@@ -403,11 +404,11 @@ impl Enhancer {
             .arg("--backend")
             .arg("best")
             .stdout(Stdio::null())
-            .stderr(Stdio::from(log_file))
-            .spawn()
-            .map_err(|e| {
-                CoreError::Synth(format!("could not start {}: {e}", separator.cli.display()))
-            })?;
+            .stderr(Stdio::from(log_file));
+        hide_console(&mut cmd);
+        let mut child = cmd.spawn().map_err(|e| {
+            CoreError::Synth(format!("could not start {}: {e}", separator.cli.display()))
+        })?;
 
         let deadline = Instant::now() + SEPARATION_TIMEOUT;
         loop {

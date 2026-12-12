@@ -19,9 +19,10 @@
 
 use crate::i18n::{self, Key};
 use crate::{
-    decode_wav, decode_wav_channels, encode_wav, trim_reference, Audio, AudioCppManifest,
-    AudioCppTaskManifest, ConvertRequest, CoreError, Manifest, ModelSpec, MusicManifest,
-    ProgressEvent, ProgressSink, Result, SpeechEngine, SynthRequest, VOXCPM2_MAX_REFERENCE_SECS,
+    decode_wav, decode_wav_channels, encode_wav, hide_console, trim_reference, Audio,
+    AudioCppManifest, AudioCppTaskManifest, ConvertRequest, CoreError, Manifest, ModelSpec,
+    MusicManifest, ProgressEvent, ProgressSink, Result, SpeechEngine, SynthRequest,
+    VOXCPM2_MAX_REFERENCE_SECS,
 };
 use base64::Engine as _;
 use serde_json::{json, Map, Value};
@@ -741,6 +742,7 @@ impl SpeechEngine for AudioCppEngine {
             }));
         }
 
+        hide_console(&mut cmd);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| {
             CoreError::Synth(format!(
@@ -1074,6 +1076,7 @@ impl AudioCppEngine {
             cb(ProgressEvent::Stage(self.stage_label(input_wav.is_some())));
         }
 
+        hide_console(&mut cmd);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| {
             CoreError::Synth(format!(
@@ -1217,7 +1220,10 @@ fn resolve_server_backend(bin: &Path, backend: &str) -> String {
     if backend != "best" {
         return backend.to_string();
     }
-    let output = Command::new(bin).arg("--version").output();
+    let mut probe = Command::new(bin);
+    probe.arg("--version");
+    hide_console(&mut probe);
+    let output = probe.output();
     let text = output
         .map(|o| {
             let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
@@ -1423,6 +1429,7 @@ impl AudioCppEngine {
         for (key, value) in &self.env {
             cmd.env(key, value);
         }
+        hide_console(&mut cmd);
         let mut child = cmd
             .spawn()
             .map_err(|e| CoreError::Synth(format!("cannot start audiocpp_server: {e}")))?;

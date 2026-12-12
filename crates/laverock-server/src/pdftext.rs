@@ -11,6 +11,7 @@
 //! The cleaned text is fed to [`crate::booktext::parse`], which detects
 //! chapter headings and splits paragraphs into speech segments.
 
+use laverock_core::hide_console;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -59,14 +60,15 @@ fn run_pdftotext(bytes: &[u8], mode: &str) -> Option<String> {
     let program = pdftotext_path()?;
     let path = temp_pdf_path();
     std::fs::write(&path, bytes).ok()?;
-    let output = Command::new(&program)
-        .arg(mode)
+    let mut cmd = Command::new(&program);
+    cmd.arg(mode)
         .arg("-enc")
         .arg("UTF-8")
         .arg("-q")
         .arg(&path)
-        .arg("-")
-        .output();
+        .arg("-");
+    hide_console(&mut cmd);
+    let output = cmd.output();
     let _ = std::fs::remove_file(&path);
     let output = output.ok()?;
     output

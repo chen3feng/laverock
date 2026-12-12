@@ -13,6 +13,8 @@
 //! "手动指定" and type the proxy directly.
 
 #[cfg(any(target_os = "macos", windows))]
+use laverock_core::hide_console;
+#[cfg(any(target_os = "macos", windows))]
 use std::process::Command;
 
 /// Environment variable (either case) that specifies a proxy, in
@@ -47,7 +49,10 @@ pub fn from_env() -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn platform() -> Option<String> {
-    let output = Command::new("scutil").arg("--proxy").output().ok()?;
+    let mut cmd = Command::new("scutil");
+    cmd.arg("--proxy");
+    hide_console(&mut cmd);
+    let output = cmd.output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -135,10 +140,10 @@ fn platform() -> Option<String> {
 
 #[cfg(windows)]
 fn reg_query(key: &str, name: &str) -> Option<String> {
-    let output = Command::new("reg")
-        .args(["query", key, "/v", name])
-        .output()
-        .ok()?;
+    let mut cmd = Command::new("reg");
+    cmd.args(["query", key, "/v", name]);
+    hide_console(&mut cmd);
+    let output = cmd.output().ok()?;
     if !output.status.success() {
         return None;
     }

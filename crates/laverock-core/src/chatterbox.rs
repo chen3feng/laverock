@@ -10,8 +10,8 @@
 
 use crate::i18n::{self, Key};
 use crate::{
-    decode_wav, encode_wav, trim_trailing_low_level, Audio, CoreError, Manifest, ProgressEvent,
-    Result, SpeechEngine, SynthRequest,
+    decode_wav, encode_wav, hide_console, trim_trailing_low_level, Audio, CoreError, Manifest,
+    ProgressEvent, Result, SpeechEngine, SynthRequest,
 };
 use std::{
     io::{BufRead, BufReader, Read},
@@ -131,6 +131,7 @@ impl SpeechEngine for ChatterboxEngine {
         std::fs::write(&path, bytes).map_err(CoreError::from)?;
         cmd.arg("--ref-audio").arg(&path);
 
+        hide_console(&mut cmd);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| {
             CoreError::Synth(format!(

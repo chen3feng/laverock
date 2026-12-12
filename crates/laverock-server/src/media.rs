@@ -5,7 +5,7 @@
 //! the WAV the rest of the pipeline expects. The binaries come from, in
 //! order, the path in Settings, `LAVEROCK_FFMPEG`, or `PATH`.
 
-use laverock_core::{i18n, CoreError, Result};
+use laverock_core::{hide_console, i18n, CoreError, Result};
 use std::{
     fs,
     io::{Read, Write},
@@ -81,16 +81,18 @@ impl Ffmpeg {
 
     /// Read duration and stream layout with `ffprobe`.
     pub fn probe(&self, input: &Path) -> Result<MediaInfo> {
-        let output = Command::new(&self.ffprobe)
-            .args([
-                "-v",
-                "error",
-                "-print_format",
-                "json",
-                "-show_format",
-                "-show_streams",
-            ])
-            .arg(input)
+        let mut cmd = Command::new(&self.ffprobe);
+        cmd.args([
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+        ])
+        .arg(input);
+        hide_console(&mut cmd);
+        let output = cmd
             .output()
             .map_err(|e| CoreError::UserError(media_failed(format!("ffprobe: {e}"))))?;
         if !output.status.success() {
@@ -142,12 +144,14 @@ impl Ffmpeg {
 
     /// Extract the first audio stream as mono 48 kHz PCM WAV.
     pub fn extract_audio(&self, input: &Path, output: &Path) -> Result<()> {
-        let result = Command::new(&self.ffmpeg)
-            .args(["-y", "-v", "error", "-i"])
+        let mut cmd = Command::new(&self.ffmpeg);
+        cmd.args(["-y", "-v", "error", "-i"])
             .arg(input)
             .args(["-vn", "-map", "0:a:0?", "-ac", "1", "-ar", "48000"])
             .args(["-c:a", "pcm_s16le"])
-            .arg(output)
+            .arg(output);
+        hide_console(&mut cmd);
+        let result = cmd
             .output()
             .map_err(|e| CoreError::UserError(media_failed(format!("ffmpeg: {e}"))))?;
         if !result.status.success() {
@@ -211,6 +215,7 @@ impl Ffmpeg {
             cmd.arg("-t").arg(format!("{:.3}", opts.duration));
         }
         cmd.arg(opts.output);
+        hide_console(&mut cmd);
 
         let result = cmd
             .output()
@@ -239,38 +244,40 @@ impl Ffmpeg {
     ) -> Result<()> {
         let metadata = write_ffmetadata(title, chapters)?;
         let sample_rate = sample_rate.max(1).to_string();
-        let mut child = Command::new(&self.ffmpeg)
-            .args([
-                "-y",
-                "-v",
-                "error",
-                "-f",
-                "f32le",
-                "-ar",
-                &sample_rate,
-                "-ac",
-                "1",
-                "-i",
-                "pipe:0",
-            ])
-            .arg("-i")
-            .arg(&metadata)
-            .args([
-                "-map",
-                "0:a:0",
-                "-map_metadata",
-                "1",
-                "-map_chapters",
-                "1",
-                "-c:a",
-                "aac",
-            ])
-            .arg("-b:a")
-            .arg(format!("{bitrate_kbps}k"))
-            .args(["-ac", "1", "-movflags", "+faststart", "-f", "mp4"])
-            .arg(output)
-            .stdin(Stdio::piped())
-            .stderr(Stdio::piped())
+        let mut cmd = Command::new(&self.ffmpeg);
+        cmd.args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "f32le",
+            "-ar",
+            &sample_rate,
+            "-ac",
+            "1",
+            "-i",
+            "pipe:0",
+        ])
+        .arg("-i")
+        .arg(&metadata)
+        .args([
+            "-map",
+            "0:a:0",
+            "-map_metadata",
+            "1",
+            "-map_chapters",
+            "1",
+            "-c:a",
+            "aac",
+        ])
+        .arg("-b:a")
+        .arg(format!("{bitrate_kbps}k"))
+        .args(["-ac", "1", "-movflags", "+faststart", "-f", "mp4"])
+        .arg(output)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped());
+        hide_console(&mut cmd);
+        let mut child = cmd
             .spawn()
             .map_err(|e| CoreError::UserError(export_failed(format!("ffmpeg: {e}"))))?;
 
