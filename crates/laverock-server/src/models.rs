@@ -13,7 +13,9 @@ use crate::{
     settings::{ProxyMode, SettingsStore, PROXY_VARS},
 };
 use laverock_core::i18n::{self, Key};
-use laverock_core::{CoreError, EngineInfo, EngineManager, License, Localized, Result, TaskKind};
+use laverock_core::{
+    hide_console, CoreError, EngineInfo, EngineManager, License, Localized, Result, TaskKind,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -733,6 +735,7 @@ fn run_install(
         );
     }
 
+    hide_console(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {

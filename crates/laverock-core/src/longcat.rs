@@ -12,8 +12,8 @@
 
 use crate::i18n::{self, Key};
 use crate::{
-    decode_wav, encode_wav, Audio, CoreError, Manifest, ProgressEvent, Result, SpeechEngine,
-    SynthRequest,
+    decode_wav, encode_wav, hide_console, Audio, CoreError, Manifest, ProgressEvent, Result,
+    SpeechEngine, SynthRequest,
 };
 use serde_json::Value;
 use std::{
@@ -187,6 +187,7 @@ impl SpeechEngine for LongCatEngine {
             }
         }
 
+        hide_console(&mut cmd);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| {
             CoreError::Synth(format!(
