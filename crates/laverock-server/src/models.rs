@@ -1438,6 +1438,24 @@ fn download_portable_git(
     Ok(bash_shell_from(dest, false, true))
 }
 
+/// Normalize a proxy address for `ureq`. A bare `host:port` is an HTTP
+/// proxy; `socks5h://` means SOCKS5 with remote DNS, which ureq spells
+/// `socks5://` (it always sends the hostname to the proxy).
+fn normalize_proxy(proxy: &str) -> String {
+    let proxy = proxy.trim();
+    match proxy.find("://") {
+        Some(end) => {
+            let (scheme, rest) = proxy.split_at(end + 3);
+            if scheme.eq_ignore_ascii_case("socks5h://") {
+                format!("socks5://{rest}")
+            } else {
+                proxy.to_string()
+            }
+        }
+        None => format!("http://{proxy}"),
+    }
+}
+
 /// Stream one URL into `dest`, updating the job's progress from the
 /// Content-Length when the server sends one.
 fn fetch_to_file(
@@ -1451,11 +1469,7 @@ fn fetch_to_file(
         .timeout_connect(Duration::from_secs(20))
         .timeout_read(Duration::from_secs(60));
     if let Some(proxy) = proxy {
-        let proxy = if proxy.contains("://") {
-            proxy.to_string()
-        } else {
-            format!("http://{proxy}")
-        };
+        let proxy = normalize_proxy(proxy);
         builder =
             builder.proxy(ureq::Proxy::new(&proxy).map_err(|e| format!("代理地址无效：{e}"))?);
     }
@@ -1582,6 +1596,32 @@ mod tests {
             portable_git_url("2.56.1", 2),
             "https://github.com/git-for-windows/git/releases/download/\
              v2.56.1.windows.2/PortableGit-2.56.1.2-64-bit.7z.exe"
+        );
+    }
+
+    #[test]
+    fn proxy_addresses_are_normalized_for_ureq() {
+        assert_eq!(normalize_proxy("127.0.0.1:10808"), "http://127.0.0.1:10808");
+        assert_eq!(
+            normalize_proxy("http://127.0.0.1:10808"),
+            "http://127.0.0.1:10808"
+        );
+        assert_eq!(
+            normalize_proxy("socks5://127.0.0.1:1080"),
+            "socks5://127.0.0.1:1080"
+        );
+        // ureq spells remote-DNS SOCKS5 as plain socks5.
+        assert_eq!(
+            normalize_proxy("socks5h://127.0.0.1:1080"),
+            "socks5://127.0.0.1:1080"
+        );
+        assert_eq!(
+            normalize_proxy("SOCKS5H://127.0.0.1:1080"),
+            "socks5://127.0.0.1:1080"
+        );
+        assert_eq!(
+            normalize_proxy("  socks5://10.0.0.1:1080  "),
+            "socks5://10.0.0.1:1080"
         );
     }
 
