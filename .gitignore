@@ -19,9 +19,8 @@
 # Sidecar binaries staged for bundling
 **/binaries/
 
-# Portable MinGit fetched for the Windows installer (scripts/fetch-mingit.sh).
-# Keep only README.txt tracked so the tauri-build resources glob matches on a
-# clean checkout; the real tree is downloaded/extracted at release time.
+# Local PortableGit tree for development (installs download their own copy
+# into <tools>/mingit on first use). Keep only README.txt tracked.
 /crates/laverock-desktop/mingit/*
 !/crates/laverock-desktop/mingit/README.txt
 

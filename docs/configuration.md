@@ -142,6 +142,7 @@ cut to the project duration, so picture and sound end together.
 Packaged desktop builds ship `scripts/` inside the app bundle (macOS
 `Contents/Resources/scripts`, Windows/Linux beside the executable) and keep
 downloads, build tools and venvs in the user data directory, so an installed
-app never reads from a source checkout. On Windows, in-app model installs
-need `bash` from Git for Windows; the download scripts are otherwise the
-same on every platform.
+app never reads from a source checkout. On Windows, the first in-app model
+install downloads a portable Git runtime (~70 MB, no separate Git install)
+into the tools directory; the download scripts are otherwise the same on
+every platform.

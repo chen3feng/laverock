@@ -72,13 +72,8 @@ jobs:
         with:
           node-version: 20
 
-      # Windows bundles portable MinGit (bash + coreutils + curl) so model
-      # installer scripts run on machines without Git for Windows/WSL.
-      - name: Fetch MinGit for the Windows bundle
-        if: matrix.name == 'windows-x64'
-        shell: bash
-        run: ./scripts/fetch-mingit.sh
-
+      # Model installs fetch a portable Git runtime on first use, so the
+      # Windows bundle no longer carries PortableGit/MinGit.
       - name: Build bundle
         working-directory: crates/laverock-desktop
         env:

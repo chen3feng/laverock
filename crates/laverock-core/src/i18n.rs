@@ -340,6 +340,10 @@ messages! {
         { en: "Downloading {name}", zh: "下载 {name}" },
     StageExtract = "stage_extract"
         { en: "Extracting model files", zh: "解压模型文件" },
+    StageFetchMinigit = "stage_fetch_minigit"
+        { en: "Downloading the portable Git runtime (~70 MB, first install only)", zh: "下载便携 Git 运行库（约 70 MB，仅首次安装）" },
+    StageExtractMinigit = "stage_extract_minigit"
+        { en: "Unpacking the portable Git runtime", zh: "解压便携 Git 运行库" },
     StageWriteManifest = "stage_write_manifest"
         { en: "Writing engine manifest", zh: "写入引擎清单" },
     StageVenv = "stage_venv"

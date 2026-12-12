@@ -19,11 +19,11 @@ use laverock_core::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex, RwLock},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const LOG_LIMIT: usize = 24_000;
@@ -682,8 +682,28 @@ fn run_install(
         ProxyMode::System => proxy::system(),
         ProxyMode::Manual | ProxyMode::Direct => None,
     };
+    let download_proxy = match settings.proxy_mode {
+        ProxyMode::System => system_proxy.as_deref(),
+        ProxyMode::Manual => Some(settings.proxy.as_str()).filter(|p| !p.is_empty()),
+        ProxyMode::Direct => None,
+    };
 
-    let shell = resolve_bash(&script_dir);
+    // Windows no longer bundles PortableGit: the first install that needs a
+    // shell fetches one into the tools directory (a downloaded copy, a
+    // developer checkout or a user's Git for Windows is reused afterwards).
+    let bash_home = tools_root
+        .clone()
+        .unwrap_or_else(|| script_dir.join("../.tools"));
+    let shell = match resolve_bash(&script_dir, &bash_home) {
+        Some(shell) => shell,
+        None => match download_portable_git(&bash_home, &jobs, &entry.id, download_proxy) {
+            Ok(shell) => shell,
+            Err(e) => {
+                append_log(&jobs, &entry.id, &format!("{e}\n"));
+                BashShell::system()
+            }
+        },
+    };
     let mut cmd = Command::new(&shell.program);
     // Script argv and the env vars the scripts consume must use the bash
     // path form (forward slashes): a verbatim/backslash path reaches
@@ -733,6 +753,12 @@ fn run_install(
             &entry.id,
             "命令行环境：内置 MinGit（无需安装 Git for Windows / WSL）\n",
         );
+    } else if shell.downloaded {
+        append_log(
+            &jobs,
+            &entry.id,
+            "命令行环境：便携 Git（首次安装时下载，无需安装 Git for Windows / WSL）\n",
+        );
     }
 
     hide_console(&mut cmd);
@@ -740,7 +766,7 @@ fn run_install(
         Ok(child) => child,
         Err(e) => {
             let hint = if cfg!(windows) {
-                "（Windows 需要安装 Git for Windows，它提供 bash）"
+                "（Windows 需要便携 Git 运行库，请检查网络后重试）"
             } else {
                 ""
             };
@@ -1108,15 +1134,19 @@ pub fn resolve_scripts_dir() -> Option<PathBuf> {
     candidates.into_iter().find(|dir| dir.is_dir())
 }
 
-/// The POSIX shell used to run `download-*.sh`. On Windows the installer
-/// carries a portable MinGit (no Git-for-Windows/WSL needed on the target
-/// machine); we prefer that over any `bash` on PATH so installs work on a
-/// clean system.
+/// The POSIX shell used to run `download-*.sh`. On Windows the packaged
+/// build no longer carries PortableGit: the first install that needs a shell
+/// fetches one into the tools directory, so the installer stays small. A
+/// developer checkout, a user's Git for Windows and `LAVEROCK_BASH` are
+/// reused when present.
 struct BashShell {
     program: PathBuf,
     /// MinGit bin directories to prepend to PATH (bash, coreutils, curl…).
     prepend_path: Vec<PathBuf>,
+    /// Shipped with the checkout/bundle (developer builds).
     bundled: bool,
+    /// Fetched on first use into the tools directory.
+    downloaded: bool,
 }
 
 impl BashShell {
@@ -1125,6 +1155,7 @@ impl BashShell {
             program: PathBuf::from("bash"),
             prepend_path: Vec::new(),
             bundled: false,
+            downloaded: false,
         }
     }
 
@@ -1181,70 +1212,296 @@ fn bash_path(path: &Path) -> std::ffi::OsString {
     path.as_os_str().to_os_string()
 }
 
-fn resolve_bash(scripts_dir: &Path) -> BashShell {
+fn resolve_bash(scripts_dir: &Path, tools_dir: &Path) -> Option<BashShell> {
     if let Some(p) = std::env::var_os("LAVEROCK_BASH") {
         let p = PathBuf::from(p);
         if p.is_file() {
-            return BashShell {
+            return Some(BashShell {
                 program: p,
                 prepend_path: Vec::new(),
                 bundled: false,
-            };
+                downloaded: false,
+            });
         }
     }
 
     if cfg!(windows) {
-        let bundled_roots = {
+        let roots = {
             let mut roots = vec![
-                scripts_dir.join("../mingit"), // packaged resource, sibling of scripts/
-                scripts_dir.join("mingit"),
-                scripts_dir.join("../crates/laverock-desktop/mingit"), // development checkout
+                (scripts_dir.join("../mingit"), true, false), // packaged resource, sibling of scripts/
+                (scripts_dir.join("mingit"), true, false),
+                (
+                    scripts_dir.join("../crates/laverock-desktop/mingit"),
+                    true,
+                    false,
+                ), // developer checkout
+                (tools_dir.join("mingit"), false, true), // fetched on first use
             ];
             if let Ok(exe) = std::env::current_exe() {
                 if let Some(dir) = exe.parent() {
-                    roots.push(dir.join("mingit"));
-                    roots.push(dir.join("../mingit"));
+                    roots.push((dir.join("mingit"), true, false));
+                    roots.push((dir.join("../mingit"), true, false));
                 }
             }
+            // A user's own Git for Windows is preferred over a bare `bash`:
+            // on a machine without Git that name resolves to the WSL launcher
+            // in System32, which fails before the script's first line.
+            roots.extend(
+                git_install_roots()
+                    .into_iter()
+                    .map(|root| (root, false, false)),
+            );
             roots
         };
-        // A bundle whose resources were copied with a glob lost the tree
-        // under `mingit/` (see tauri.windows.conf.json), so no bundled
-        // `bin/bash.exe` can be found. Fall back to a Git for Windows the
-        // user already has rather than to a bare `bash`: on a machine
-        // without Git that name resolves to the WSL launcher in System32,
-        // which fails before the script's first line.
-        let roots = bundled_roots
-            .into_iter()
-            .map(|root| (root, true))
-            .chain(git_install_roots().into_iter().map(|root| (root, false)));
-        for (root, bundled) in roots {
-            let bash = root.join("bin/bash.exe");
-            if bash.is_file() {
-                // Resolve ../ so the PATH entries we hand to children are real.
-                // clean_native drops canonicalize's `\\?\` prefix, which
-                // neither the Win32 PATH search nor bash accepts.
-                let root = clean_native(std::fs::canonicalize(&root).unwrap_or(root));
-                return BashShell {
-                    program: clean_native(
-                        std::fs::canonicalize(root.join("bin/bash.exe")).unwrap_or(bash),
-                    ),
-                    // PortableGit 2.56 ships its mingw tools under ucrt64/,
-                    // not the older mingw64/; curl/git live in ucrt64/bin.
-                    // A user's Git for Windows still uses mingw64/.
-                    prepend_path: vec![
-                        root.join("bin"),
-                        root.join("usr/bin"),
-                        root.join("mingw64/bin"),
-                        root.join("ucrt64/bin"),
-                    ],
-                    bundled,
-                };
+        for (root, bundled, downloaded) in roots {
+            if bash_root_usable(&root) {
+                return Some(bash_shell_from(root, bundled, downloaded));
+            }
+        }
+        // Nothing usable yet; the caller may download PortableGit.
+        return None;
+    }
+
+    Some(BashShell::system())
+}
+
+/// A PortableGit root is only usable when the real shell is there too:
+/// `bin/bash.exe` is the MSYS launcher and execs `usr/bin/bash.exe`. A tree
+/// left by an interrupted copy/extract can have the launcher but not the
+/// shell, so checking only `bin/bash.exe` would reuse a broken runtime.
+fn bash_root_usable(root: &Path) -> bool {
+    root.join("bin/bash.exe").is_file() && root.join("usr/bin/bash.exe").is_file()
+}
+
+/// Build the shell handle for a PortableGit/MSYS root, resolving `..` so the
+/// PATH entries we hand to children are real. `clean_native` drops
+/// canonicalize's `\\?\` prefix, which neither the Win32 PATH search nor bash
+/// accepts.
+fn bash_shell_from(root: PathBuf, bundled: bool, downloaded: bool) -> BashShell {
+    let root = clean_native(std::fs::canonicalize(&root).unwrap_or(root));
+    // PortableGit 2.56 ships its mingw tools under ucrt64/, not the older
+    // mingw64/; curl/git live in ucrt64/bin. A user's Git for Windows still
+    // uses mingw64/.
+    let prepend_path = vec![
+        root.join("bin"),
+        root.join("usr/bin"),
+        root.join("mingw64/bin"),
+        root.join("ucrt64/bin"),
+    ];
+    let bash = root.join("bin/bash.exe");
+    BashShell {
+        program: clean_native(std::fs::canonicalize(&bash).unwrap_or(bash)),
+        prepend_path,
+        bundled,
+        downloaded,
+    }
+}
+
+/// Git for Windows release used for the on-demand shell.
+///
+/// The slimmer "MinGit" artifacts (as of Git 2.56) no longer contain bash,
+/// curl or tar, so this pins the full PortableGit self-extracting 7z. Its
+/// silent switches are `-y` (assume yes) and `-o<dir>` (no space before the
+/// path).
+const PORTABLE_GIT_VERSION: &str = "2.56.1";
+const PORTABLE_GIT_WINDOWS_N: u32 = 2;
+
+fn portable_git_asset(version: &str, n: u32) -> String {
+    let suffix = if n == 1 {
+        String::new()
+    } else {
+        format!(".{n}")
+    };
+    format!("PortableGit-{version}{suffix}-64-bit.7z.exe")
+}
+
+fn portable_git_url(version: &str, n: u32) -> String {
+    format!(
+        "https://github.com/git-for-windows/git/releases/download/v{version}.windows.{n}/{}",
+        portable_git_asset(version, n)
+    )
+}
+
+/// Fetch PortableGit into `<tools>/mingit` and return the shell for it.
+///
+/// Called from an install job on Windows when no shell was found. Progress
+/// and failures go to that job; a failure leaves the old fallback (system
+/// `bash`) in place, so the install still reports the usual error.
+fn download_portable_git(
+    tools_dir: &Path,
+    jobs: &Arc<Mutex<HashMap<String, Job>>>,
+    id: &str,
+    proxy: Option<&str>,
+) -> std::result::Result<BashShell, String> {
+    if !cfg!(windows) {
+        return Err("便携 Git 只在 Windows 上需要".to_string());
+    }
+    let dest = tools_dir.join("mingit");
+    if bash_root_usable(&dest) {
+        return Ok(bash_shell_from(dest, false, true));
+    }
+
+    std::fs::create_dir_all(tools_dir).map_err(|e| format!("无法创建工具目录：{e}"))?;
+    let downloads = tools_dir.join(".downloads");
+    std::fs::create_dir_all(&downloads).map_err(|e| format!("无法创建下载目录：{e}"))?;
+    let archive = downloads.join("PortableGit.7z.exe");
+    let _ = std::fs::remove_file(&archive);
+
+    // The pinned release first, then neighbouring .windows.N revisions (Git
+    // for Windows bumps that suffix in place). LAVEROCK_MINGIT_URL points the
+    // download at a mirror.
+    let urls: Vec<String> = match std::env::var("LAVEROCK_MINGIT_URL") {
+        Ok(url) if !url.trim().is_empty() => vec![url],
+        _ => {
+            let mut ns = vec![PORTABLE_GIT_WINDOWS_N];
+            ns.extend(1..=6u32);
+            ns.into_iter()
+                .map(|n| portable_git_url(PORTABLE_GIT_VERSION, n))
+                .collect()
+        }
+    };
+
+    append_log(
+        jobs,
+        id,
+        "首次安装需要便携 Git 运行库，正在下载（约 70 MB）…\n",
+    );
+    set_progress(
+        jobs,
+        id,
+        Some(Key::StageFetchMinigit.id().to_string()),
+        Some(0.0),
+    );
+    let mut fetched = false;
+    let mut last_error = String::new();
+    for url in &urls {
+        match fetch_to_file(url, &archive, jobs, id, proxy) {
+            Ok(()) => {
+                fetched = true;
+                break;
+            }
+            Err(e) => {
+                last_error = format!("{url}: {e}");
+                append_log(jobs, id, &format!("下载失败（{e}），尝试备用地址…\n"));
+                let _ = std::fs::remove_file(&archive);
             }
         }
     }
+    if !fetched {
+        return Err(format!("无法下载便携 Git：{last_error}"));
+    }
 
-    BashShell::system()
+    set_progress(
+        jobs,
+        id,
+        Some(Key::StageExtractMinigit.id().to_string()),
+        None,
+    );
+    append_log(jobs, id, "解压便携 Git…\n");
+    if dest.exists() {
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+    std::fs::create_dir_all(&dest).map_err(|e| format!("无法创建便携 Git 目录：{e}"))?;
+    let mut cmd = Command::new(&archive);
+    cmd.arg("-y")
+        .arg(format!("-o{}", clean_native(dest.clone()).display()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    hide_console(&mut cmd);
+    let status = cmd
+        .status()
+        .map_err(|e| format!("无法运行便携 Git 解压器：{e}"));
+    let code = match status {
+        Ok(status) => status.code(),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dest);
+            return Err(e);
+        }
+    };
+    // The self-extractor unpacks without printing; give the files a moment to
+    // settle before deciding it failed. The launcher alone is not enough:
+    // without usr/bin/bash.exe it cannot start a shell.
+    for _ in 0..60 {
+        if bash_root_usable(&dest) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    if !bash_root_usable(&dest) {
+        let _ = std::fs::remove_dir_all(&dest);
+        return Err(format!("便携 Git 解压失败（退出码 {code:?}）"));
+    }
+    let _ = std::fs::remove_file(&archive);
+
+    append_log(jobs, id, "便携 Git 已就绪。\n");
+    Ok(bash_shell_from(dest, false, true))
+}
+
+/// Stream one URL into `dest`, updating the job's progress from the
+/// Content-Length when the server sends one.
+fn fetch_to_file(
+    url: &str,
+    dest: &Path,
+    jobs: &Arc<Mutex<HashMap<String, Job>>>,
+    id: &str,
+    proxy: Option<&str>,
+) -> std::result::Result<(), String> {
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(60));
+    if let Some(proxy) = proxy {
+        let proxy = if proxy.contains("://") {
+            proxy.to_string()
+        } else {
+            format!("http://{proxy}")
+        };
+        builder =
+            builder.proxy(ureq::Proxy::new(&proxy).map_err(|e| format!("代理地址无效：{e}"))?);
+    }
+    let agent = builder.build();
+
+    let response = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("无法连接下载地址：{e}"))?;
+    let total = response
+        .header("Content-Length")
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|total| *total > 0);
+    let mut reader = response.into_reader();
+    let file =
+        std::fs::File::create(dest).map_err(|e| format!("无法写入 {}：{e}", dest.display()))?;
+    let mut file = std::io::BufWriter::new(file);
+    let mut buf = [0u8; 64 * 1024];
+    let mut got = 0u64;
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("下载中断：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n])
+            .map_err(|e| format!("写入下载文件失败：{e}"))?;
+        got += n as u64;
+        if let Some(total) = total {
+            let percent = (got as f64 / total as f64 * 100.0).min(100.0) as f32;
+            set_progress(
+                jobs,
+                id,
+                Some(Key::StageFetchMinigit.id().to_string()),
+                Some(percent),
+            );
+        }
+    }
+    file.flush().map_err(|e| format!("写入下载文件失败：{e}"))?;
+    if let Some(total) = total {
+        if got != total {
+            return Err(format!("下载不完整（{got}/{total} 字节）"));
+        }
+    }
+    Ok(())
 }
 
 /// Install roots of a Git for Windows the user already has: PATH entries for
@@ -1307,6 +1564,25 @@ mod tests {
         assert!(memory_short(Some(16.0), Some(8 << 30), "zh")
             .unwrap()
             .contains("内存"));
+    }
+
+    #[test]
+    fn portable_git_asset_names_match_git_for_windows_releases() {
+        // v2.56.1.windows.2 -> PortableGit-2.56.1.2-64-bit.7z.exe
+        assert_eq!(
+            portable_git_asset("2.56.1", 2),
+            "PortableGit-2.56.1.2-64-bit.7z.exe"
+        );
+        // v2.56.1.windows.1 -> PortableGit-2.56.1-64-bit.7z.exe
+        assert_eq!(
+            portable_git_asset("2.56.1", 1),
+            "PortableGit-2.56.1-64-bit.7z.exe"
+        );
+        assert_eq!(
+            portable_git_url("2.56.1", 2),
+            "https://github.com/git-for-windows/git/releases/download/\
+             v2.56.1.windows.2/PortableGit-2.56.1.2-64-bit.7z.exe"
+        );
     }
 
     #[test]

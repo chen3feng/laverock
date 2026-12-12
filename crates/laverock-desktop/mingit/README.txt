@@ -1,6 +1,6 @@
-Placeholder for the bundled PortableGit tree.
+Local PortableGit tree for development.
 
-The real contents are downloaded and extracted by scripts/fetch-mingit.sh
-during the Windows release build, then bundled into the installer via
-tauri.windows.conf.json. This file only exists so the tauri-build resources
-glob matches on a clean checkout.
+Packaged builds no longer ship this; the server downloads PortableGit into
+<tools>/mingit the first time a model install needs a shell. A tree placed
+here is picked up in a development checkout, so installs can be tested
+offline.
