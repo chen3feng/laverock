@@ -649,12 +649,13 @@
       </div>
 
       <div class="card">
-        <label for="pronounce" data-i18n="pronounce.label">发音替换（可选，仅本次合成）</label>
+        <label for="pronounce" data-i18n="pronounce.label">发音替换</label>
         <textarea id="pronounce" rows="2" data-i18n-ph="pronounce.ph" placeholder="都城 => dū chéng 或 都{dū}城"></textarea>
+        <div class="hint" data-i18n="pronounce.intro">用于修正生僻字或多音字发音错误。</div>
         <div class="hint" data-i18n="pronounce.hint">每行一条「原文 => 替换」，右侧可写同音字或带声调拼音（「都城 => dū chéng」「都城 => du1 cheng2」）；正文里也可内联写「都{dū}城」。以 # 开头的行是注释。设置页的全局表会先应用，这里相同的「原文」会覆盖它。只影响送入引擎的文本，界面和历史仍显示原文。</div>
         <label class="switch" style="margin-top:10px">
           <input type="checkbox" id="ignoreGlobalPronounce" />
-          <span data-i18n="pronounce.ignore_global">忽略全局替换表（仅本次）</span>
+          <span data-i18n="pronounce.ignore_global">忽略全局替换表</span>
         </label>
       </div>
 
@@ -1491,10 +1492,11 @@ addI18n({
     'profilename.ph': '给这个声音起个名字，例如：新闻女声',
     'saveprofile': '保存声音',
     'text.label': '要合成的文字', 'text.ph': '输入中文或 English 文本……',
-    'pronounce.label': '发音替换（可选，仅本次合成）',
+    'pronounce.label': '发音替换',
     'pronounce.ph': '都城 => dū chéng 或 都{dū}城',
+    'pronounce.intro': '用于修正生僻字或多音字发音错误。',
     'pronounce.hint': '每行一条「原文 => 替换」，右侧可写同音字或带声调拼音（「都城 => dū chéng」「都城 => du1 cheng2」）；正文里也可内联写「都{dū}城」。以 # 开头的行是注释。设置页的全局表会先应用，这里相同的「原文」会覆盖它。只影响送入引擎的文本，界面和历史仍显示原文。',
-    'pronounce.ignore_global': '忽略全局替换表（仅本次）',
+    'pronounce.ignore_global': '忽略全局替换表',
     'go': '生成语音', 'download.wav': '下载 WAV', 'download.mp3': '下载 MP3',
     'synth.samples': '候选项',
     'synth.samples_hint': '一次生成多段候选项逐一试听，选中满意的再下载。克隆引擎会通过不同的种子/采样本产生差异。',
@@ -1517,10 +1519,11 @@ addI18n({
     'profilename.ph': 'Name this voice, e.g. News anchor',
     'saveprofile': 'Save voice',
     'text.label': 'Text to synthesize', 'text.ph': 'Type Chinese or English text…',
-    'pronounce.label': 'Pronunciation overrides (optional, this request only)',
+    'pronounce.label': 'Pronunciation overrides',
     'pronounce.ph': '都城 => dū chéng or 都{dū}城',
+    'pronounce.intro': 'Fixes the pronunciation of rare or polyphonic characters.',
     'pronounce.hint': 'One “original => replacement” per line. The right side may be a homophone or toned pinyin (“都城 => dū chéng”, “都城 => du1 cheng2”); you can also annotate inline as “都{dū}城”. Lines starting with # are comments. The global table from Settings applies first; an entry here with the same original wins. Only the text sent to the engine changes; the UI and history keep the original.',
-    'pronounce.ignore_global': 'Ignore the global table (this request only)',
+    'pronounce.ignore_global': 'Ignore the global table',
     'go': 'Generate', 'download.wav': 'Download WAV', 'download.mp3': 'Download MP3',
     'synth.samples': 'Takes',
     'synth.samples_hint': 'Generate several takes at once to audition side by side, then download the one you like. Cloning engines vary them via seed/sampling.',
