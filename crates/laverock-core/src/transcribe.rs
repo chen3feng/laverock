@@ -62,7 +62,7 @@ pub struct Transcript {
 /// fast model for live partials and an accurate one for the final pass
 /// does not reload the weights on every request.
 pub struct Transcriber {
-    models_roots: Vec<PathBuf>,
+    models_roots: Mutex<Vec<PathBuf>>,
     inner: Mutex<HashMap<String, Recognizer>>,
 }
 
@@ -105,20 +105,45 @@ impl Transcriber {
     /// priority first (the same layering as the engine registry).
     pub fn new_all(models_roots: Vec<PathBuf>) -> Self {
         Self {
-            models_roots,
+            models_roots: Mutex::new(models_roots),
             inner: Mutex::new(HashMap::new()),
         }
     }
 
+    /// Point the transcriber at new models directories and drop recognizers
+    /// loaded from the old ones; the next transcription loads them lazily.
+    pub fn set_roots(&self, models_roots: Vec<PathBuf>) {
+        {
+            let mut roots = self
+                .models_roots
+                .lock()
+                .expect("transcriber roots lock poisoned");
+            if *roots == models_roots {
+                return;
+            }
+            *roots = models_roots;
+        }
+        self.inner
+            .lock()
+            .expect("transcriber lock poisoned")
+            .clear();
+    }
+
+    fn roots(&self) -> std::sync::MutexGuard<'_, Vec<PathBuf>> {
+        self.models_roots
+            .lock()
+            .expect("transcriber roots lock poisoned")
+    }
+
     /// Whether an STT model directory exists (cheap, no model load).
     pub fn available(&self) -> bool {
-        model_manifest_in(&self.models_roots, None).is_ok()
+        model_manifest_in(&self.roots(), None).is_ok()
     }
 
     /// Manifest id and display name of the recognizer a request would use,
     /// for labelling results in history.
     pub fn model_info(&self, model: Option<&str>) -> Option<(String, String)> {
-        let (manifest, _) = model_manifest_in(&self.models_roots, model).ok()?;
+        let (manifest, _) = model_manifest_in(&self.roots(), model).ok()?;
         Some((manifest.id, manifest.name))
     }
 
@@ -231,7 +256,10 @@ impl Transcriber {
         model: Option<&str>,
         f: impl FnOnce(&Recognizer) -> Result<T>,
     ) -> Result<T> {
-        let (manifest, dir) = model_manifest_in(&self.models_roots, model)?;
+        let (manifest, dir) = {
+            let roots = self.roots();
+            model_manifest_in(&roots, model)?
+        };
         let key = manifest.id.clone();
         let mut guard = self
             .inner

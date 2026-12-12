@@ -935,8 +935,7 @@
       <div class="card" id="modelPaths" hidden>
         <label data-i18n="models.dir">模型目录</label>
         <div class="pathline"><code id="modelsDirPath">…</code></div>
-        <label style="margin-top:12px" data-i18n="models.scripts">下载脚本</label>
-        <div class="pathline"><code id="scriptsDirPath">…</code></div>
+        <div class="hint" data-i18n="models.dir.hint">可在「设置 → 模型目录」中修改，保存后立即生效。</div>
         <div class="hint" data-i18n="models.paths.hint">下载使用「设置 → 下载网络」中的代理与镜像；安装完成后引擎会自动刷新。</div>
       </div>
 
@@ -1246,6 +1245,12 @@
         <label for="workspaceDir" data-i18n="settings.workspace">工作区目录（可选）</label>
         <input type="text" id="workspaceDir" placeholder="~/Library/Application Support/sh.laverock.desktop" />
         <div class="hint" data-i18n="settings.workspace.hint">留空使用默认位置。设置后模型下载到「目录/models」、虚拟环境装到「目录/tools」，方便把大文件放到更大的磁盘；重启后生效。</div>
+        <label for="modelsDir" data-i18n="settings.models">模型目录（可选）</label>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input type="text" id="modelsDir" placeholder="E:\models" style="flex:1" />
+          <button id="pickModelsDir" type="button" class="ghost" data-i18n="settings.browse" hidden>浏览…</button>
+        </div>
+        <div class="hint" data-i18n="settings.models.hint">留空使用默认位置。设置后从这个目录读取模型，新下载的模型也安装到这里——各引擎文件夹直接位于该目录下，不需要再建 models 子目录。设置后优先于工作区目录；重启后生效。</div>
         <label for="ffmpegPath" data-i18n="settings.ffmpeg">ffmpeg 路径（可选）</label>
         <input type="text" id="ffmpegPath" placeholder="/opt/homebrew/bin/ffmpeg" />
         <div class="hint" id="ffmpegHint"></div>
@@ -1926,7 +1931,8 @@ addI18n({
   zh: {
     'models.title': '模型',
     'models.sub': '每个模型都是 <code>models/&lt;id&gt;/engine.json</code> 描述的一个插件。',
-    'models.dir': '模型目录', 'models.scripts': '下载脚本',
+    'models.dir': '模型目录',
+    'models.dir.hint': '可在「设置 → 模型目录」中修改，保存后立即生效。',
     'models.paths.hint': '下载使用「设置 → 下载网络」中的代理与镜像；安装完成后引擎会自动刷新。',
     'models.desktop.only': '模型管理仅在电脑端可用',
     'models.desktop.hint': '手机上可以查看已安装的引擎并直接合成。安装新模型请在电脑上打开同一界面。',
@@ -1946,7 +1952,8 @@ addI18n({
   en: {
     'models.title': 'Models',
     'models.sub': 'Each model is a plugin described by <code>models/&lt;id&gt;/engine.json</code>.',
-    'models.dir': 'Models directory', 'models.scripts': 'Download scripts',
+    'models.dir': 'Models directory',
+    'models.dir.hint': 'Change it in Settings → Models directory; it applies immediately.',
     'models.paths.hint': 'Downloads use the proxy and mirrors under Settings → Downloads; the engine list refreshes when an install finishes.',
     'models.desktop.only': 'Model management is available on desktop only',
     'models.desktop.hint': 'On a phone you can view installed engines and synthesize. Install new models from the same screen on the computer.',
@@ -2042,7 +2049,11 @@ addI18n({
     'settings.modelsdir': '当前模型目录：', 'settings.scriptsdir': '脚本目录：',
     'settings.toolsdir': '虚拟环境目录：',
     'settings.workspace': '工作区目录（可选）',
-    'settings.workspace.hint': '留空使用默认位置。设置后模型下载到「目录/models」、虚拟环境装到「目录/tools」，方便把大文件放到更大的磁盘；重启后生效。',
+    'settings.workspace.hint': '留空使用默认位置。设置后模型下载到「目录/models」、虚拟环境装到「目录/tools」，方便把大文件放到更大的磁盘；保存后立即生效，已加载的引擎会卸载。',
+    'settings.models': '模型目录（可选）',
+    'settings.models.hint': '留空使用默认位置。设置后从这个目录读取模型，新下载的模型也安装到这里——各引擎文件夹直接位于该目录下，不需要再建 models 子目录。设置后优先于工作区目录；保存后立即生效，已加载的引擎会卸载。',
+    'settings.browse': '浏览…',
+    'settings.models.pick': '选择模型目录',
     'settings.ffmpeg': 'ffmpeg 路径（可选）',
     'settings.ffmpeg.hint': '用于导入视频和 MP3 等格式。留空时依次查找环境变量 LAVEROCK_FFMPEG 与系统 PATH。',
     'settings.ffmpeg.found': '已找到：{path}',
@@ -2092,7 +2103,11 @@ addI18n({
     'settings.modelsdir': 'Models directory: ', 'settings.scriptsdir': 'Scripts directory: ',
     'settings.toolsdir': 'Virtual environments: ',
     'settings.workspace': 'Workspace directory (optional)',
-    'settings.workspace.hint': 'Leave empty to use the default. When set, models download to "<dir>/models" and virtual environments install to "<dir>/tools" — handy for keeping the multi-GB files on a larger drive. Takes effect after a restart.',
+    'settings.workspace.hint': 'Leave empty to use the default. When set, models download to "<dir>/models" and virtual environments install to "<dir>/tools" — handy for keeping the multi-GB files on a larger drive. It applies immediately; loaded engines are unloaded.',
+    'settings.models': 'Models directory (optional)',
+    'settings.models.hint': 'Leave empty to use the default. When set, models are read from this directory and new downloads install there — engine folders sit directly inside it, with no extra "models" subdirectory. It wins over the workspace directory and applies immediately; loaded engines are unloaded.',
+    'settings.browse': 'Browse…',
+    'settings.models.pick': 'Choose models directory',
     'settings.ffmpeg': 'ffmpeg path (optional)',
     'settings.ffmpeg.hint': 'Used to import video and formats such as MP3. When empty, LAVEROCK_FFMPEG is checked first, then PATH.',
     'settings.ffmpeg.found': 'Found: {path}',
@@ -6225,8 +6240,6 @@ async function loadModels() {
   }
   $('modelPaths').hidden = false;
   $('modelsDirPath').textContent = modelsData.models_dir || '—';
-  $('scriptsDirPath').textContent = modelsData.scripts_dir
-    || (t("ui.scripts_directory_not_found_installs"));
   renderModels();
   schedulePoll();
 }
@@ -7526,11 +7539,15 @@ async function loadSettingsPage() {
     setPreset('hf', s.hf_endpoint || '', HF_PRESETS);
     setPreset('pip', s.pip_index || '', PIP_PRESETS);
     $('workspaceDir').value = s.workspace_dir || '';
+    $('modelsDir').value = s.models_dir || '';
+    // The native directory picker only exists in the desktop shell; a
+    // browser keeps the text field.
+    $('pickModelsDir').hidden = !isDesktopApp();
     $('ffmpegPath').value = s.ffmpeg_path || '';
     $('globalPronounce').value = s.pronunciations || '';
     $('updateChannel').value = s.update_channel || 'prerelease';
     setFfmpegHint(s.ffmpeg_bin || '');
-    $('pathModels').textContent = s.models_dir || '—';
+    $('pathModels').textContent = s.models_dir_effective || '—';
     $('pathTools').textContent = s.tools_dir || (t("ui.not_found"));
     $('pathScripts').textContent = s.scripts_dir || (t("ui.not_found"));
     serverSettings = s;
@@ -7557,6 +7574,7 @@ async function saveSettingsNow(hint, successKey) {
     hf_endpoint: getPreset('hf'),
     pip_index: getPreset('pip'),
     workspace_dir: $('workspaceDir').value.trim(),
+    models_dir: $('modelsDir').value.trim(),
     ffmpeg_path: $('ffmpegPath').value.trim(),
     language: localStorage.getItem('laverock.lang') || '',
     pronunciations: $('globalPronounce').value,
@@ -7573,6 +7591,7 @@ async function saveSettingsNow(hint, successKey) {
     syncProxyMode();
     setPreset('hf', saved.hf_endpoint || '', HF_PRESETS);
     setPreset('pip', saved.pip_index || '', PIP_PRESETS);
+    $('modelsDir').value = saved.models_dir || '';
     $('ffmpegPath').value = saved.ffmpeg_path || '';
     setFfmpegHint(saved.ffmpeg_bin || '');
     $('globalPronounce').value = saved.pronunciations || '';
@@ -7580,6 +7599,11 @@ async function saveSettingsNow(hint, successKey) {
     hint.textContent = t(successKey);
     toast(t(successKey));
     serverSettings = saved;
+    // Storage changes apply on save: show the effective paths and refresh the
+    // engine list the synthesis pages pick from.
+    $('pathModels').textContent = saved.models_dir_effective || '—';
+    $('pathTools').textContent = saved.tools_dir || (t("ui.not_found"));
+    await loadEngines();
     // The projects page's file picker follows the detected ffmpeg.
     await loadHealth();
   } catch (e) {
@@ -7590,6 +7614,25 @@ async function saveSettingsNow(hint, successKey) {
 
 $('saveSettings').onclick = () => saveSettingsNow($('settingsHint'), 'ui.saved_applies_to_the_next');
 $('savePronounce').onclick = () => saveSettingsNow($('pronounceHint'), 'settings.pronounce.saved');
+
+// Pick the models directory with the desktop shell's native dialog. The
+// server cannot open one itself (it may be remote in a browser), so this
+// button only appears in the desktop app.
+$('pickModelsDir').onclick = async () => {
+  const btn = $('pickModelsDir');
+  btn.disabled = true;
+  try {
+    const dir = await tauriInvoke('pick_directory', {
+      title: t('settings.models.pick'),
+      initial: $('modelsDir').value.trim(),
+    });
+    if (dir) $('modelsDir').value = dir;
+  } catch (e) {
+    toast(t('ui.failed') + e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+};
 
 // ---------------------------------------------------------------- transcribe
 

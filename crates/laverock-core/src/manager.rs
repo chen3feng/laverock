@@ -191,7 +191,7 @@ struct ManifestEntry {
 }
 
 pub struct EngineManager {
-    roots: Vec<PathBuf>,
+    roots: RwLock<Vec<PathBuf>>,
     entries: RwLock<Vec<ManifestEntry>>,
     loaded: Mutex<HashMap<String, Arc<dyn SpeechEngine>>>,
 }
@@ -209,17 +209,38 @@ impl EngineManager {
     pub fn open_all(roots: Vec<PathBuf>) -> Result<Self> {
         let entries = scan_all(&roots)?;
         Ok(Self {
-            roots,
+            roots: RwLock::new(roots),
             entries: RwLock::new(entries),
             loaded: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Replace the models directories and rescan. Loaded engines are
+    /// released first: their manifests may live under the old roots, and a
+    /// resident child process would keep files open there.
+    pub fn set_roots(&self, roots: Vec<PathBuf>) -> Result<usize> {
+        let unchanged = {
+            let mut current = self.roots.write().expect("roots lock poisoned");
+            if *current == roots {
+                true
+            } else {
+                *current = roots;
+                false
+            }
+        };
+        if unchanged {
+            return Ok(self.len());
+        }
+        self.unload_all();
+        self.reload()
     }
 
     /// Re-scan the models directories, e.g. after a model was downloaded
     /// from the UI. Already-loaded engines stay loaded as long as their
     /// manifest still exists.
     pub fn reload(&self) -> Result<usize> {
-        let entries = scan_all(&self.roots)?;
+        let roots = self.roots.read().expect("roots lock poisoned").clone();
+        let entries = scan_all(&roots)?;
         let count = entries.iter().filter(|e| !e.shadowed).count();
         let ids: HashSet<String> = entries
             .iter()
@@ -471,16 +492,18 @@ impl EngineManager {
     }
 
     /// The first (highest-priority) models directory.
-    pub fn root(&self) -> &Path {
+    pub fn root(&self) -> PathBuf {
         self.roots
+            .read()
+            .expect("roots lock poisoned")
             .first()
-            .map(PathBuf::as_path)
-            .unwrap_or(Path::new(""))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Every models directory, highest priority first.
-    pub fn roots(&self) -> &[PathBuf] {
-        &self.roots
+    pub fn roots(&self) -> Vec<PathBuf> {
+        self.roots.read().expect("roots lock poisoned").clone()
     }
 }
 

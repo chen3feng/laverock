@@ -97,32 +97,30 @@ async fn main() {
     let data_dir = std::env::var("LAVEROCK_DATA_DIR").unwrap_or_else(|_| "data".to_string());
 
     // Settings are read from the data directory (which stays put, so it can
-    // never chase its own tail). An explicit workspace root wins over the
-    // launcher's `LAVEROCK_MODELS_DIR`/`LAVEROCK_TOOLS_DIR`: one switch to
-    // move the multi-GB models and venvs to a bigger drive, shared by the
-    // desktop app and the standalone server alike.
+    // never chase its own tail). An explicit models directory wins over the
+    // workspace, which in turn wins over the launcher's
+    // `LAVEROCK_MODELS_DIR`/`LAVEROCK_TOOLS_DIR`: one switch to move the
+    // multi-GB models and venvs to a bigger drive, shared by the desktop app
+    // and the standalone server alike.
     let settings = Arc::new(SettingsStore::open(&data_dir).expect("open settings"));
     let stored = settings.get();
-    let workspace = stored.workspace_paths();
     // Several models directories may be layered: the first that provides an
     // engine id wins and new installs go to the first. `split_paths` uses the
-    // platform separator (`:` on Unix, `;` on Windows).
-    let models_dirs: Vec<std::path::PathBuf> = match &workspace {
-        Some((models, _)) => vec![models.clone()],
-        None => {
-            let raw = std::env::var("LAVEROCK_MODELS_DIR").unwrap_or_else(|_| "models".into());
-            let paths: Vec<_> = std::env::split_paths(&raw).collect();
-            if paths.is_empty() {
-                vec![std::path::PathBuf::from("models")]
-            } else {
-                paths
-            }
+    // platform separator (`:` on Unix, `;` on Windows). Keep these launcher
+    // defaults so the settings route can fall back to them when the user
+    // clears the overrides.
+    let default_models: Vec<std::path::PathBuf> = {
+        let raw = std::env::var("LAVEROCK_MODELS_DIR").unwrap_or_else(|_| "models".into());
+        let paths: Vec<_> = std::env::split_paths(&raw).collect();
+        if paths.is_empty() {
+            vec![std::path::PathBuf::from("models")]
+        } else {
+            paths
         }
     };
-    let tools_dir: Option<std::path::PathBuf> = match workspace {
-        Some((_, tools)) => Some(tools),
-        None => std::env::var_os("LAVEROCK_TOOLS_DIR").map(std::path::PathBuf::from),
-    };
+    let default_tools: Option<std::path::PathBuf> =
+        std::env::var_os("LAVEROCK_TOOLS_DIR").map(std::path::PathBuf::from);
+    let (models_dirs, tools_dir) = stored.storage_paths(&default_models, default_tools.as_deref());
 
     let manager = Arc::new(EngineManager::open_all(models_dirs.clone()).expect("scan models dir"));
     // Created before the voice store: when an engine's reference limit cuts
@@ -195,6 +193,8 @@ async fn main() {
         audiobooks,
         remote: remote.clone(),
         settings,
+        launcher_models: default_models,
+        launcher_tools: default_tools,
         models: model_service,
         transcriber,
         jobs,

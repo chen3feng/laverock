@@ -71,8 +71,6 @@ async function loadModels() {
   }
   $('modelPaths').hidden = false;
   $('modelsDirPath').textContent = modelsData.models_dir || '—';
-  $('scriptsDirPath').textContent = modelsData.scripts_dir
-    || (t("ui.scripts_directory_not_found_installs"));
   renderModels();
   schedulePoll();
 }

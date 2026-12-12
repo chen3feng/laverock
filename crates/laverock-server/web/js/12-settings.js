@@ -138,11 +138,15 @@ async function loadSettingsPage() {
     setPreset('hf', s.hf_endpoint || '', HF_PRESETS);
     setPreset('pip', s.pip_index || '', PIP_PRESETS);
     $('workspaceDir').value = s.workspace_dir || '';
+    $('modelsDir').value = s.models_dir || '';
+    // The native directory picker only exists in the desktop shell; a
+    // browser keeps the text field.
+    $('pickModelsDir').hidden = !isDesktopApp();
     $('ffmpegPath').value = s.ffmpeg_path || '';
     $('globalPronounce').value = s.pronunciations || '';
     $('updateChannel').value = s.update_channel || 'prerelease';
     setFfmpegHint(s.ffmpeg_bin || '');
-    $('pathModels').textContent = s.models_dir || '—';
+    $('pathModels').textContent = s.models_dir_effective || '—';
     $('pathTools').textContent = s.tools_dir || (t("ui.not_found"));
     $('pathScripts').textContent = s.scripts_dir || (t("ui.not_found"));
     serverSettings = s;
@@ -169,6 +173,7 @@ async function saveSettingsNow(hint, successKey) {
     hf_endpoint: getPreset('hf'),
     pip_index: getPreset('pip'),
     workspace_dir: $('workspaceDir').value.trim(),
+    models_dir: $('modelsDir').value.trim(),
     ffmpeg_path: $('ffmpegPath').value.trim(),
     language: localStorage.getItem('laverock.lang') || '',
     pronunciations: $('globalPronounce').value,
@@ -185,6 +190,7 @@ async function saveSettingsNow(hint, successKey) {
     syncProxyMode();
     setPreset('hf', saved.hf_endpoint || '', HF_PRESETS);
     setPreset('pip', saved.pip_index || '', PIP_PRESETS);
+    $('modelsDir').value = saved.models_dir || '';
     $('ffmpegPath').value = saved.ffmpeg_path || '';
     setFfmpegHint(saved.ffmpeg_bin || '');
     $('globalPronounce').value = saved.pronunciations || '';
@@ -192,6 +198,11 @@ async function saveSettingsNow(hint, successKey) {
     hint.textContent = t(successKey);
     toast(t(successKey));
     serverSettings = saved;
+    // Storage changes apply on save: show the effective paths and refresh the
+    // engine list the synthesis pages pick from.
+    $('pathModels').textContent = saved.models_dir_effective || '—';
+    $('pathTools').textContent = saved.tools_dir || (t("ui.not_found"));
+    await loadEngines();
     // The projects page's file picker follows the detected ffmpeg.
     await loadHealth();
   } catch (e) {
@@ -202,3 +213,22 @@ async function saveSettingsNow(hint, successKey) {
 
 $('saveSettings').onclick = () => saveSettingsNow($('settingsHint'), 'ui.saved_applies_to_the_next');
 $('savePronounce').onclick = () => saveSettingsNow($('pronounceHint'), 'settings.pronounce.saved');
+
+// Pick the models directory with the desktop shell's native dialog. The
+// server cannot open one itself (it may be remote in a browser), so this
+// button only appears in the desktop app.
+$('pickModelsDir').onclick = async () => {
+  const btn = $('pickModelsDir');
+  btn.disabled = true;
+  try {
+    const dir = await tauriInvoke('pick_directory', {
+      title: t('settings.models.pick'),
+      initial: $('modelsDir').value.trim(),
+    });
+    if (dir) $('modelsDir').value = dir;
+  } catch (e) {
+    toast(t('ui.failed') + e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+};

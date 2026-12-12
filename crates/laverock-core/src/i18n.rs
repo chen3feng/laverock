@@ -309,6 +309,8 @@ messages! {
         { en: "PyPI mirror", zh: "PyPI 镜像" },
     LabelWorkspace = "label_workspace"
         { en: "Workspace directory", zh: "工作区目录" },
+    LabelModelsDir = "label_models_dir"
+        { en: "Model directory", zh: "模型目录" },
     LabelFfmpeg = "label_ffmpeg"
         { en: "ffmpeg path", zh: "ffmpeg 路径" },
     WorkspaceDirNotAbsolute = "workspace_dir_not_absolute"

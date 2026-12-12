@@ -73,6 +73,7 @@ fn main() {
             pick_export_path,
             clear_export_path,
             save_export,
+            pick_directory,
             check_update,
             install_update,
             update_progress
@@ -81,19 +82,28 @@ fn main() {
             let base_url = env::var("LAVEROCK_URL").unwrap_or_else(|_| DEFAULT_URL.to_string());
             let addr = parse_addr(&base_url).unwrap_or_else(|| "127.0.0.1:8787".parse().unwrap());
 
-            if !http_ok(addr) {
-                match spawn_server(app.handle()) {
+            // Reuse a running server only when it is this same build. A stale
+            // server left behind by an older checkout still answers
+            // /api/health, and attaching to it would show that build's UI
+            // (old layout, no engines) inside the new app.
+            let mut url = base_url.clone();
+            if !server_is_ours(addr) {
+                // Leave a foreign server alone; start ours on a free port.
+                let addr = if http_ok(addr) { free_addr(addr) } else { addr };
+                match spawn_server(app.handle(), addr) {
                     Ok(child) => {
                         let state = app.state::<ServerProcess>();
                         *state.0.lock().expect("server lock") = Some(child);
                     }
                     Err(e) => eprintln!("cannot start laverock-server: {e}"),
                 }
+                url = format!("http://{addr}");
             }
 
-            let ready = wait_for_server(addr, Duration::from_secs(20));
+            let target_addr = parse_addr(&url).unwrap_or(addr);
+            let ready = wait_for_server(target_addr, Duration::from_secs(20));
             let target = if ready {
-                match base_url.parse() {
+                match url.parse() {
                     Ok(url) => WebviewUrl::External(url),
                     Err(_) => WebviewUrl::App("index.html".into()),
                 }
@@ -228,6 +238,23 @@ fn clear_export_path(state: tauri::State<'_, PendingSave>) {
     *state.0.lock().expect("pending save lock") = None;
 }
 
+/// Native folder picker for the settings page (e.g. the models directory).
+/// Returns the chosen path, or `None` when the user cancels. Synchronous on
+/// purpose, like `pick_export_path`: rfd must run on the main thread.
+#[tauri::command]
+fn pick_directory(title: Option<String>, initial: Option<String>) -> Option<String> {
+    let mut dialog = rfd::FileDialog::new();
+    if let Some(title) = title.filter(|title| !title.is_empty()) {
+        dialog = dialog.set_title(title);
+    }
+    if let Some(dir) = initial.map(PathBuf::from).filter(|dir| dir.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    dialog
+        .pick_folder()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
 /// Write the finished export to the path chosen by `pick_export_path`.
 /// The URL is fetched from the local server and streamed to a `.part` file
 /// first, so a failed transfer never leaves a truncated file at the chosen
@@ -357,7 +384,13 @@ async fn install_update(
     // so the open page keeps working.
     stop_server(&app);
     if let Err(e) = update.install(&bytes) {
-        if let Ok(child) = spawn_server(&app) {
+        let preferred = parse_addr(DEFAULT_URL).expect("default server address");
+        let addr = if http_ok(preferred) {
+            free_addr(preferred)
+        } else {
+            preferred
+        };
+        if let Ok(child) = spawn_server(&app, addr) {
             *app.state::<ServerProcess>().0.lock().expect("server lock") = Some(child);
         }
         return Err(e.to_string());
@@ -462,7 +495,7 @@ fn open_path(path: &Path) {
 }
 
 /// Start `laverock-server`, pointing it at the model and data directories.
-fn spawn_server(app: &tauri::AppHandle) -> Result<Child, String> {
+fn spawn_server(app: &tauri::AppHandle, addr: SocketAddr) -> Result<Child, String> {
     let bin = server_binary().ok_or_else(|| {
         "laverock-server not found (build it with `cargo build -p laverock-server`, \
          or set LAVEROCK_SERVER_BIN)"
@@ -478,6 +511,8 @@ fn spawn_server(app: &tauri::AppHandle) -> Result<Child, String> {
 
     let mut cmd = Command::new(&bin);
     cmd.env("LAVEROCK_DATA_DIR", &data_dir)
+        .env("LAVEROCK_HOST", addr.ip().to_string())
+        .env("LAVEROCK_PORT", addr.port().to_string())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
 
@@ -635,15 +670,40 @@ fn parse_addr(url: &str) -> Option<SocketAddr> {
     host_port.parse().ok()
 }
 
-fn http_ok(addr: SocketAddr) -> bool {
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(400)) else {
-        return false;
-    };
+/// Ask the server on `addr` for its health document. `None` when nothing
+/// answers or the answer is not Laverock's.
+fn health(addr: SocketAddr) -> Option<serde_json::Value> {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(400)).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
     let _ = stream.write_all(b"GET /api/health HTTP/1.0\r\nHost: localhost\r\n\r\n");
     let mut response = String::new();
     let _ = stream.read_to_string(&mut response);
-    response.starts_with("HTTP/1.0 200") || response.starts_with("HTTP/1.1 200")
+    let (head, body) = response.split_once("\r\n\r\n")?;
+    if !(head.starts_with("HTTP/1.0 200") || head.starts_with("HTTP/1.1 200")) {
+        return None;
+    }
+    serde_json::from_str(body.trim()).ok()
+}
+
+fn http_ok(addr: SocketAddr) -> bool {
+    health(addr).is_some()
+}
+
+/// Whether the server on `addr` is the same build as this shell. Builds
+/// older than the version field report nothing, which counts as foreign.
+fn server_is_ours(addr: SocketAddr) -> bool {
+    health(addr)
+        .and_then(|h| h.get("version")?.as_str().map(str::to_owned))
+        .is_some_and(|version| version == env!("CARGO_PKG_VERSION"))
+}
+
+/// A free loopback port, for when the preferred one belongs to a foreign
+/// server. Bind-and-drop: the window before the spawn is tiny and only
+/// races with another process grabbing the same ephemeral port.
+fn free_addr(preferred: SocketAddr) -> SocketAddr {
+    std::net::TcpListener::bind(SocketAddr::new(preferred.ip(), 0))
+        .and_then(|listener| listener.local_addr())
+        .unwrap_or(preferred)
 }
 
 fn wait_for_server(addr: SocketAddr, timeout: Duration) -> bool {

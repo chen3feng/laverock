@@ -88,8 +88,8 @@ async fn create_capture(
     // Denoising takes a fraction of a second; vocal separation runs at
     // about half real time, so keep both off the async runtime.
     let store = state.profiles.captures().clone();
-    let models = state.models.models_dir().to_path_buf();
-    let tools = state.models.tools_dir().map(std::path::Path::to_path_buf);
+    let models = state.models.models_dir();
+    let tools = state.models.tools_dir();
     let meta = tokio::task::spawn_blocking(move || {
         let enhancer = (!enhance.is_off())
             .then(|| laverock_core::Enhancer::discover(&models, tools.as_deref()));
@@ -113,8 +113,8 @@ async fn enhance_capture(
     let mode = laverock_core::EnhanceMode::parse(&body.mode)
         .ok_or_else(|| ApiError::bad_request(format!("unknown enhance mode: {}", body.mode)))?;
     let store = state.profiles.captures().clone();
-    let models = state.models.models_dir().to_path_buf();
-    let tools = state.models.tools_dir().map(std::path::Path::to_path_buf);
+    let models = state.models.models_dir();
+    let tools = state.models.tools_dir();
     let meta = tokio::task::spawn_blocking(move || {
         let enhancer = laverock_core::Enhancer::discover(&models, tools.as_deref());
         store.enhance(&id, mode, &enhancer)
@@ -134,8 +134,9 @@ struct EnhanceBody {
 
 /// `GET /api/enhance` — which enhancement stages the installed pack covers.
 async fn enhance_status(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let enhancer =
-        laverock_core::Enhancer::discover(state.models.models_dir(), state.models.tools_dir());
+    let models = state.models.models_dir();
+    let tools = state.models.tools_dir();
+    let enhancer = laverock_core::Enhancer::discover(&models, tools.as_deref());
     Json(serde_json::json!({
         "denoise": enhancer.has_denoise(),
         "vocals": enhancer.has_separation(),

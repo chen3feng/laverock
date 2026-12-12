@@ -20,7 +20,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -187,9 +187,10 @@ pub struct ModelList {
 
 pub struct ModelService {
     /// Models directories, highest priority first. Installs write to the
-    /// first; reads search all of them.
-    models_roots: Vec<PathBuf>,
-    tools_root: Option<PathBuf>,
+    /// first; reads search all of them. Replaced live when the storage
+    /// settings change.
+    models_roots: RwLock<Vec<PathBuf>>,
+    tools_root: RwLock<Option<PathBuf>>,
     scripts_dir: Option<PathBuf>,
     settings: Arc<SettingsStore>,
     manager: Arc<EngineManager>,
@@ -201,6 +202,24 @@ pub struct ModelService {
     install_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
 
+/// Clean the launcher's paths (they can contain `..`) and guarantee at
+/// least one models root. Relative paths are shown as-is: the directory may
+/// not exist yet, and `canonicalize` would fail on it.
+fn normalize_roots(
+    models_roots: Vec<PathBuf>,
+    tools_root: Option<PathBuf>,
+) -> (Vec<PathBuf>, Option<PathBuf>) {
+    let mut models_roots: Vec<PathBuf> = models_roots
+        .into_iter()
+        .map(|root| clean_native(std::fs::canonicalize(&root).unwrap_or(root)))
+        .collect();
+    if models_roots.is_empty() {
+        models_roots.push(PathBuf::from("models"));
+    }
+    let tools_root = tools_root.map(|p| clean_native(std::fs::canonicalize(&p).unwrap_or(p)));
+    (models_roots, tools_root)
+}
+
 impl ModelService {
     pub fn new_multi(
         models_roots: Vec<PathBuf>,
@@ -209,22 +228,13 @@ impl ModelService {
         settings: Arc<SettingsStore>,
         manager: Arc<EngineManager>,
     ) -> Self {
-        // Displaying an absolute path is friendlier than the default
-        // relative "models"; the directory may not exist yet.
-        let mut models_roots: Vec<PathBuf> = models_roots
-            .into_iter()
-            .map(|root| clean_native(std::fs::canonicalize(&root).unwrap_or(root)))
-            .collect();
-        if models_roots.is_empty() {
-            models_roots.push(PathBuf::from("models"));
-        }
-        let tools_root = tools_root.map(|p| clean_native(std::fs::canonicalize(&p).unwrap_or(p)));
+        let (models_roots, tools_root) = normalize_roots(models_roots, tools_root);
         // Paths handed in by the desktop shell can contain `..`; show
         // clean paths in the UI and hand scripts a stable one.
         let scripts_dir = scripts_dir.map(|p| clean_native(std::fs::canonicalize(&p).unwrap_or(p)));
         Self {
-            models_roots,
-            tools_root,
+            models_roots: RwLock::new(models_roots),
+            tools_root: RwLock::new(tools_root),
             scripts_dir,
             settings,
             manager,
@@ -233,15 +243,34 @@ impl ModelService {
         }
     }
 
+    /// Replace the models and tools directories, e.g. after the user edits
+    /// the storage settings. Installs already running keep the roots they
+    /// captured when they started.
+    pub fn set_roots(&self, models_roots: Vec<PathBuf>, tools_root: Option<PathBuf>) {
+        let (models_roots, tools_root) = normalize_roots(models_roots, tools_root);
+        *self
+            .models_roots
+            .write()
+            .expect("models roots lock poisoned") = models_roots;
+        *self.tools_root.write().expect("tools root lock poisoned") = tools_root;
+    }
+
     /// The directory new installs are written to.
-    fn write_root(&self) -> &Path {
-        &self.models_roots[0]
+    fn write_root(&self) -> PathBuf {
+        self.models_roots
+            .read()
+            .expect("models roots lock poisoned")[0]
+            .clone()
     }
 
     /// First models directory containing `dir_name` (a catalog `dir` or an
     /// engine id), highest priority first.
     fn find_model_dir(&self, dir_name: &str) -> Option<PathBuf> {
-        self.models_roots
+        let roots = self
+            .models_roots
+            .read()
+            .expect("models roots lock poisoned");
+        roots
             .iter()
             .map(|root| root.join(dir_name))
             .find(|dir| dir.is_dir())
@@ -453,8 +482,8 @@ impl ModelService {
         let jobs = self.jobs.clone();
         let settings = self.settings.clone();
         let manager = self.manager.clone();
-        let models_root = self.write_root().to_path_buf();
-        let tools_root = self.tools_root.clone();
+        let models_root = self.write_root();
+        let tools_root = self.tools_dir();
         let script_dir = scripts.clone();
         let entry_for_thread = entry.clone();
         // Variants that share an installer also share its weights/venv;
@@ -552,7 +581,11 @@ impl ModelService {
                 return Some(dir);
             }
         }
-        for root in &self.models_roots {
+        let roots = self
+            .models_roots
+            .read()
+            .expect("models roots lock poisoned");
+        for root in roots.iter() {
             let entries = std::fs::read_dir(root).ok()?;
             for entry in entries.flatten() {
                 let dir = entry.path();
@@ -575,7 +608,7 @@ impl ModelService {
         self.manager.reload()
     }
 
-    pub fn models_dir(&self) -> &Path {
+    pub fn models_dir(&self) -> PathBuf {
         self.write_root()
     }
 
@@ -583,8 +616,11 @@ impl ModelService {
         self.scripts_dir.as_deref()
     }
 
-    pub fn tools_dir(&self) -> Option<&Path> {
-        self.tools_root.as_deref()
+    pub fn tools_dir(&self) -> Option<PathBuf> {
+        self.tools_root
+            .read()
+            .expect("tools root lock poisoned")
+            .clone()
     }
 }
 

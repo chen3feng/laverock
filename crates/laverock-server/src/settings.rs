@@ -63,6 +63,13 @@ pub struct Settings {
     /// `LAVEROCK_TOOLS_DIR` from the environment. Profiles/history stay in
     /// the data directory (next to this file), so it never chases itself.
     pub workspace_dir: String,
+    /// Optional models directory, used as-is: every immediate subdirectory
+    /// holding an `engine.json` is a model, and new downloads land here.
+    /// Empty keeps the default (the launcher's `LAVEROCK_MODELS_DIR`, or
+    /// `<workspace_dir>/models`). This wins over both for models while
+    /// leaving venvs wherever the workspace says. Lets a user point the app
+    /// at a library they already have, e.g. on another drive.
+    pub models_dir: String,
     /// `ffmpeg` used to read video and non-WAV audio. Empty means
     /// `LAVEROCK_FFMPEG`, then `PATH`. A directory is accepted too, in
     /// which case `ffmpeg` and `ffprobe` are looked up inside it.
@@ -125,6 +132,39 @@ impl Settings {
         Some((root.join("models"), root.join("tools")))
     }
 
+    /// The explicitly chosen models directory, when set. It wins over the
+    /// workspace and the launcher's `LAVEROCK_MODELS_DIR`.
+    pub fn models_path(&self) -> Option<PathBuf> {
+        if self.models_dir.is_empty() {
+            return None;
+        }
+        Some(PathBuf::from(&self.models_dir))
+    }
+
+    /// Resolve the models and tools directories this configuration asks
+    /// for, falling back to the launcher's defaults. Used both at startup
+    /// and when the storage settings change, so a new directory applies
+    /// without a restart.
+    pub fn storage_paths(
+        &self,
+        default_models: &[PathBuf],
+        default_tools: Option<&Path>,
+    ) -> (Vec<PathBuf>, Option<PathBuf>) {
+        let workspace = self.workspace_paths();
+        let models = match self.models_path() {
+            Some(models) => vec![models],
+            None => match &workspace {
+                Some((models, _)) => vec![models.clone()],
+                None => default_models.to_vec(),
+            },
+        };
+        let tools = match workspace {
+            Some((_, tools)) => Some(tools),
+            None => default_tools.map(Path::to_path_buf),
+        };
+        (models, tools)
+    }
+
     /// The global pronunciation table with comments and blank lines skipped.
     /// Parsing is cheap and keeps edits live without a restart.
     pub fn pronunciation_list(&self) -> Vec<laverock_core::pronounce::Replacement> {
@@ -164,6 +204,14 @@ impl Settings {
             return Err(CoreError::UserError(
                 i18n::Message::new(Key::WorkspaceDirNotAbsolute)
                     .arg_key("label", Key::LabelWorkspace),
+            ));
+        }
+
+        self.models_dir = expand_home(self.models_dir.trim());
+        if !self.models_dir.is_empty() && !Path::new(&self.models_dir).is_absolute() {
+            return Err(CoreError::UserError(
+                i18n::Message::new(Key::WorkspaceDirNotAbsolute)
+                    .arg_key("label", Key::LabelModelsDir),
             ));
         }
 
@@ -332,6 +380,7 @@ mod tests {
             hf_endpoint: " https://hf-mirror.com/ ".into(),
             pip_index: "https://pypi.tuna.tsinghua.edu.cn/simple/".into(),
             workspace_dir: "  ".into(),
+            models_dir: "  ".into(),
             ffmpeg_path: "  ".into(),
             language: String::new(),
             pronunciations: String::new(),
@@ -398,6 +447,7 @@ mod tests {
             hf_endpoint: "https://hf-mirror.com".into(),
             pip_index: "https://pypi.tuna.tsinghua.edu.cn/simple".into(),
             workspace_dir: String::new(),
+            models_dir: String::new(),
             ffmpeg_path: String::new(),
             language: String::new(),
             pronunciations: String::new(),
@@ -486,6 +536,27 @@ mod tests {
         .expect("expanded path is absolute");
         assert!(Path::new(&s.workspace_dir).is_absolute());
         assert!(s.workspace_dir.ends_with("laverock-tts"));
+    }
+
+    #[test]
+    fn models_dir_is_used_as_is_and_must_be_absolute() {
+        assert!(Settings::default().models_path().is_none());
+        for bad in ["models", "./models", "../shared"] {
+            let s = Settings {
+                models_dir: bad.into(),
+                ..Settings::default()
+            };
+            assert!(s.normalize().is_err(), "{bad} should be rejected");
+        }
+        let root = std::env::temp_dir().join("laverock-models-test");
+        let s = Settings {
+            models_dir: format!("  {}  ", root.display()),
+            ..Settings::default()
+        }
+        .normalize()
+        .expect("absolute path is valid");
+        // Used directly: no extra `models` component is appended.
+        assert_eq!(s.models_path(), Some(root));
     }
 
     #[test]
