@@ -1194,18 +1194,31 @@ fn resolve_bash(scripts_dir: &Path) -> BashShell {
     }
 
     if cfg!(windows) {
-        let mut roots = vec![
-            scripts_dir.join("../mingit"), // packaged resource, sibling of scripts/
-            scripts_dir.join("mingit"),
-            scripts_dir.join("../crates/laverock-desktop/mingit"), // development checkout
-        ];
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                roots.push(dir.join("mingit"));
-                roots.push(dir.join("../mingit"));
+        let bundled_roots = {
+            let mut roots = vec![
+                scripts_dir.join("../mingit"), // packaged resource, sibling of scripts/
+                scripts_dir.join("mingit"),
+                scripts_dir.join("../crates/laverock-desktop/mingit"), // development checkout
+            ];
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    roots.push(dir.join("mingit"));
+                    roots.push(dir.join("../mingit"));
+                }
             }
-        }
-        for root in roots {
+            roots
+        };
+        // A bundle whose resources were copied with a glob lost the tree
+        // under `mingit/` (see tauri.windows.conf.json), so no bundled
+        // `bin/bash.exe` can be found. Fall back to a Git for Windows the
+        // user already has rather than to a bare `bash`: on a machine
+        // without Git that name resolves to the WSL launcher in System32,
+        // which fails before the script's first line.
+        let roots = bundled_roots
+            .into_iter()
+            .map(|root| (root, true))
+            .chain(git_install_roots().into_iter().map(|root| (root, false)));
+        for (root, bundled) in roots {
             let bash = root.join("bin/bash.exe");
             if bash.is_file() {
                 // Resolve ../ so the PATH entries we hand to children are real.
@@ -1218,18 +1231,59 @@ fn resolve_bash(scripts_dir: &Path) -> BashShell {
                     ),
                     // PortableGit 2.56 ships its mingw tools under ucrt64/,
                     // not the older mingw64/; curl/git live in ucrt64/bin.
+                    // A user's Git for Windows still uses mingw64/.
                     prepend_path: vec![
                         root.join("bin"),
                         root.join("usr/bin"),
+                        root.join("mingw64/bin"),
                         root.join("ucrt64/bin"),
                     ],
-                    bundled: true,
+                    bundled,
                 };
             }
         }
     }
 
     BashShell::system()
+}
+
+/// Install roots of a Git for Windows the user already has: PATH entries for
+/// its `cmd`/`bin` directory, plus the usual install locations.
+#[cfg(windows)]
+fn git_install_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            // System32's `bash.exe` is the WSL launcher, not a shell that can
+            // run these scripts.
+            let text = dir.to_string_lossy().to_ascii_lowercase();
+            if text.contains(r"\windows\system32") || text.contains(r"\windows\syswow64") {
+                continue;
+            }
+            let name = dir
+                .file_name()
+                .map(|name| name.to_string_lossy().to_ascii_lowercase());
+            if matches!(name.as_deref(), Some("cmd") | Some("bin")) {
+                if let Some(root) = dir.parent() {
+                    roots.push(root.to_path_buf());
+                }
+            }
+        }
+    }
+    for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(dir) = std::env::var_os(var) {
+            roots.push(PathBuf::from(dir).join("Git"));
+        }
+    }
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(PathBuf::from(dir).join("Programs").join("Git"));
+    }
+    roots
+}
+
+#[cfg(not(windows))]
+fn git_install_roots() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 fn now_secs() -> u64 {
