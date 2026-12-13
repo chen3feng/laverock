@@ -102,6 +102,11 @@ function openProject(project) {
   $('projectEditor').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
+// True while the editor still shows the project a job was started for.
+function stillViewingProject(id) {
+  return currentProject && currentProject.id === id;
+}
+
 // Containers that can carry soft subtitles (see media::subtitle_codec).
 function supportsSoftSubs(project) {
   const file = project.source.file || '';
@@ -268,17 +273,23 @@ async function transcribeProject() {
     toast(t('ui.install_the_sensevoice_speech_to'), true);
     return;
   }
+  const id = currentProject.id;
   const button = $('projectTranscribe');
   button.disabled = true;
   toast(t('projects.transcribing'));
   try {
-    currentProject = await api(
-      `/api/projects/${encodeURIComponent(currentProject.id)}/transcribe`,
+    const updated = await api(
+      `/api/projects/${encodeURIComponent(id)}/transcribe`,
       { method: 'POST' },
     );
     toast(t('projects.transcribed'));
+    // Only refresh the editor when it still shows this project; otherwise
+    // the user's new project would be replaced by this job's result.
+    if (stillViewingProject(id)) {
+      currentProject = updated;
+      openProject(currentProject);
+    }
     await loadProjects();
-    openProject(currentProject);
   } catch (e) {
     toast(t('ui.transcription_failed') + e.message, true);
   } finally {
@@ -288,10 +299,11 @@ async function transcribeProject() {
 
 async function synthesizeProject(only = []) {
   if (!currentProject || synthJobId) return;
+  const id = currentProject.id;
   // Persist the engine/voice choice (and any cue edits) first: the worker
   // reads the saved project, and an edited cue's old audio is invalidated.
   try {
-    currentProject = await api(`/api/projects/${encodeURIComponent(currentProject.id)}`, {
+    const updated = await api(`/api/projects/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -300,12 +312,16 @@ async function synthesizeProject(only = []) {
         segments: collectSegments(),
       }),
     });
+    if (stillViewingProject(id)) currentProject = updated;
   } catch (e) {
     toast(t('ui.failed') + e.message, true);
     return;
   }
+  // The user switched projects while the edits were being saved: keep the
+  // saved edit but do not start a job whose progress has no editor.
+  if (!stillViewingProject(id)) return;
   const fd = new FormData();
-  for (const id of only) fd.append('segment', id);
+  for (const segmentId of only) fd.append('segment', segmentId);
   const progress = $('projectSynthProgress');
   const status = $('projectSynthStatus');
   progress.hidden = false;
@@ -314,26 +330,34 @@ async function synthesizeProject(only = []) {
   $('projectSynthesize').disabled = true;
   try {
     const result = await runJob(
-      `/api/projects/${encodeURIComponent(currentProject.id)}/synthesize`,
+      `/api/projects/${encodeURIComponent(id)}/synthesize`,
       fd,
       {
-        started: ({ id }) => {
-          synthJobId = id;
+        started: ({ id: jobId }) => {
+          synthJobId = jobId;
           $('projectSynthCancel').hidden = false;
         },
-        stage: (e) => { status.textContent = e.message; },
-        progress: (e) => { progress.value = e.value; },
+        stage: (e) => {
+          if (stillViewingProject(id)) status.textContent = e.message;
+        },
+        progress: (e) => {
+          if (stillViewingProject(id)) progress.value = e.value;
+        },
       },
     );
-    status.textContent = result.cancelled
-      ? t('projects.synth.cancelled')
-      : t('projects.synth.done');
-    currentProject = await api(`/api/projects/${encodeURIComponent(currentProject.id)}`);
-    renderSegments(currentProject.segments || []);
-    updateProjectMeta(currentProject);
+    if (stillViewingProject(id)) {
+      status.textContent = result.cancelled
+        ? t('projects.synth.cancelled')
+        : t('projects.synth.done');
+      currentProject = await api(`/api/projects/${encodeURIComponent(id)}`);
+      renderSegments(currentProject.segments || []);
+      updateProjectMeta(currentProject);
+    }
     await loadProjects();
   } catch (e) {
-    status.textContent = t('projects.synth.failed') + e.message;
+    if (stillViewingProject(id)) {
+      status.textContent = t('projects.synth.failed') + e.message;
+    }
   } finally {
     synthJobId = null;
     $('projectSynthesize').disabled = false;
@@ -388,20 +412,28 @@ async function mixProject() {
       `/api/projects/${encodeURIComponent(id)}/mix`,
       fd,
       {
-        stage: (e) => { status.textContent = e.message; },
-        progress: (e) => { progress.value = e.value; },
+        stage: (e) => {
+          if (stillViewingProject(id)) status.textContent = e.message;
+        },
+        progress: (e) => {
+          if (stillViewingProject(id)) progress.value = e.value;
+        },
       },
     );
-    status.textContent = result.cancelled
-      ? t('projects.synth.cancelled')
-      : t('projects.mix.done');
-    currentProject = await api(`/api/projects/${encodeURIComponent(id)}`);
-    $('projectMixResult').hidden = false;
-    // The export file is replaced in place; bust the player's cache.
-    $('projectMixAudio').src = `${projectFileUrl(id, 'mix.wav')}?v=${Date.now()}`;
+    if (stillViewingProject(id)) {
+      status.textContent = result.cancelled
+        ? t('projects.synth.cancelled')
+        : t('projects.mix.done');
+      currentProject = await api(`/api/projects/${encodeURIComponent(id)}`);
+      $('projectMixResult').hidden = false;
+      // The export file is replaced in place; bust the player's cache.
+      $('projectMixAudio').src = `${projectFileUrl(id, 'mix.wav')}?v=${Date.now()}`;
+    }
     await loadProjects();
   } catch (e) {
-    status.textContent = t('projects.mix.failed') + e.message;
+    if (stillViewingProject(id)) {
+      status.textContent = t('projects.mix.failed') + e.message;
+    }
   } finally {
     $('projectMix').disabled = false;
   }
@@ -441,24 +473,32 @@ async function exportProject() {
       `/api/projects/${encodeURIComponent(id)}/export?format=video`,
       fd,
       {
-        stage: (e) => { status.textContent = e.message; },
-        progress: (e) => { progress.value = e.value; },
+        stage: (e) => {
+          if (stillViewingProject(id)) status.textContent = e.message;
+        },
+        progress: (e) => {
+          if (stillViewingProject(id)) progress.value = e.value;
+        },
       },
     );
-    status.textContent = result.cancelled
-      ? t('projects.synth.cancelled')
-      : t('projects.export.done');
-    currentProject = await api(`/api/projects/${encodeURIComponent(id)}`);
-    const exported = (currentProject.exports || []).find((e) => e.kind === 'video');
-    if (exported) {
-      $('projectExportResult').hidden = false;
-      // The export file is replaced in place; bust the player's cache.
-      $('projectExportPlayer').src =
-        `${projectFileUrl(id, exported.name)}?v=${Date.now()}`;
+    if (stillViewingProject(id)) {
+      status.textContent = result.cancelled
+        ? t('projects.synth.cancelled')
+        : t('projects.export.done');
+      currentProject = await api(`/api/projects/${encodeURIComponent(id)}`);
+      const exported = (currentProject.exports || []).find((e) => e.kind === 'video');
+      if (exported) {
+        $('projectExportResult').hidden = false;
+        // The export file is replaced in place; bust the player's cache.
+        $('projectExportPlayer').src =
+          `${projectFileUrl(id, exported.name)}?v=${Date.now()}`;
+      }
     }
     await loadProjects();
   } catch (e) {
-    status.textContent = t('projects.export.failed') + e.message;
+    if (stillViewingProject(id)) {
+      status.textContent = t('projects.export.failed') + e.message;
+    }
   } finally {
     $('projectExport').disabled = false;
   }
