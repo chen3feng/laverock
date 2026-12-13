@@ -370,6 +370,55 @@ impl ProjectStore {
         Ok(project)
     }
 
+    /// Record the outcome of one cue synthesized in the background.
+    ///
+    /// A dubbing job works from the project snapshot taken when it started,
+    /// while the user can keep editing. Reload the project and only write the
+    /// cue's generated fields when the wording and the engine/voice still
+    /// match what was synthesized, so a concurrent edit is never rolled back
+    /// and stale audio is never recorded as done. `audio` is the relative
+    /// path and duration, or `None` for a failed cue.
+    pub(crate) fn record_segment_result(
+        &self,
+        project_id: &str,
+        segment_id: &str,
+        speech: &str,
+        engine_id: &str,
+        voice_id: &str,
+        audio: Option<(&str, f32)>,
+    ) -> Result<()> {
+        let mut project = match self.load(project_id) {
+            Ok(project) => project,
+            // The project was deleted while the job ran.
+            Err(CoreError::NotFound(_)) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if project.engine_id.trim() != engine_id.trim()
+            || project.voice_id.trim() != voice_id.trim()
+        {
+            return Ok(());
+        }
+        let Some(segment) = project
+            .segments
+            .iter_mut()
+            .find(|segment| segment.id == segment_id)
+        else {
+            return Ok(());
+        };
+        if speech_text(segment) != speech {
+            return Ok(());
+        }
+        match audio {
+            Some((path, duration)) => {
+                segment.tts_path = path.to_string();
+                segment.tts_duration = duration;
+                segment.status = "done".to_string();
+            }
+            None => segment.status = "failed".to_string(),
+        }
+        self.save(&project)
+    }
+
     /// Replace the cues, e.g. after transcription. Every old cue's audio is
     /// stale, so the generated segment files are dropped with it.
     pub fn set_segments(&self, id: &str, mut segments: Vec<Segment>) -> Result<Project> {
@@ -534,6 +583,17 @@ impl ProjectStore {
             return Err(CoreError::NotFound(id.to_string()));
         }
         Ok(self.root.join(id))
+    }
+}
+
+/// The line a cue speaks: the translation when there is one, else the
+/// source. Shared by the dubbing worker and the store's merge-on-save path.
+pub fn speech_text(segment: &Segment) -> &str {
+    let translated = segment.translated.trim();
+    if translated.is_empty() {
+        segment.text.trim()
+    } else {
+        translated
     }
 }
 
@@ -1032,6 +1092,83 @@ mod tests {
             .unwrap();
         assert_eq!(updated.segments[0].id, "s1");
         assert!(store.segment_file(&project.id, "../escape").is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_job_result_does_not_overwrite_a_concurrent_edit() {
+        let (store, dir) = store("concurrent-save");
+        let project = store
+            .create(
+                "Project",
+                &wav(),
+                2.0,
+                vec![
+                    Segment {
+                        id: "s1".into(),
+                        start: 0.0,
+                        end: 1.0,
+                        text: "one".into(),
+                        ..Segment::default()
+                    },
+                    Segment {
+                        id: "s2".into(),
+                        start: 1.0,
+                        end: 2.0,
+                        text: "two".into(),
+                        ..Segment::default()
+                    },
+                ],
+            )
+            .unwrap();
+        // The user renames the project and edits cue 1 while the job runs.
+        let mut segments = store.get(&project.id).unwrap().segments;
+        segments[0].text = "one (edited)".into();
+        store
+            .update(
+                &project.id,
+                Some("Renamed"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(segments),
+            )
+            .unwrap();
+
+        // Cue 1 finished for the old wording: neither the edit nor its
+        // pending status may be rolled back.
+        store
+            .record_segment_result(
+                &project.id,
+                "s1",
+                "one",
+                "",
+                "",
+                Some(("segments/s1.wav", 1.0)),
+            )
+            .unwrap();
+        let after = store.get(&project.id).unwrap();
+        assert_eq!(after.name, "Renamed");
+        assert_eq!(after.segments[0].text, "one (edited)");
+        assert!(after.segments[0].tts_path.is_empty());
+        assert_eq!(after.segments[0].status, "pending");
+
+        // Cue 2 was untouched, so its audio is recorded normally.
+        store
+            .record_segment_result(
+                &project.id,
+                "s2",
+                "two",
+                "",
+                "",
+                Some(("segments/s2.wav", 1.0)),
+            )
+            .unwrap();
+        let after = store.get(&project.id).unwrap();
+        assert_eq!(after.segments[1].tts_path, "segments/s2.wav");
+        assert_eq!(after.segments[1].status, "done");
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -482,7 +482,7 @@ async fn synthesize_project(
 
     let handle = tokio::task::spawn_blocking(move || {
         worker.start();
-        let mut project = match store.get(&id) {
+        let project = match store.get(&id) {
             Ok(project) => project,
             Err(e) => {
                 worker.fail(&render_error(&e, lang));
@@ -504,13 +504,7 @@ async fn synthesize_project(
         };
         let cancelled = || worker.is_cancelled();
         match dubbing::synthesize(
-            &store,
-            &manager,
-            &profiles,
-            &mut project,
-            &only,
-            &report,
-            &cancelled,
+            &store, &manager, &profiles, &project, &only, &report, &cancelled,
         ) {
             Ok(count) if worker.is_cancelled() => worker.finish_cancelled(count as u32),
             Ok(count) => worker.finish(count as u32),

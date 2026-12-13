@@ -435,6 +435,75 @@ impl AudiobookStore {
         Ok(())
     }
 
+    /// Mark forced-run targets pending on the book currently on disk, keeping
+    /// their cached audio. Only the status is touched, so edits made while
+    /// the job starts are preserved.
+    pub(crate) fn mark_segments_pending(
+        &self,
+        book_id: &str,
+        segment_ids: &[String],
+    ) -> Result<()> {
+        let mut book = match self.load(book_id) {
+            Ok(book) => book,
+            Err(CoreError::NotFound(_)) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let mut changed = false;
+        for segment in book
+            .chapters
+            .iter_mut()
+            .flat_map(|chapter| chapter.segments.iter_mut())
+        {
+            if segment_ids.iter().any(|id| id == &segment.id) && segment.status != default_status()
+            {
+                segment.status = default_status();
+                changed = true;
+            }
+        }
+        if changed {
+            self.save(&book)?;
+        }
+        Ok(())
+    }
+
+    /// Record one finished segment on the book currently on disk.
+    ///
+    /// A synthesis job works from the book snapshot taken when it started,
+    /// while the user can keep editing. Reload the book and only write the
+    /// segment's cached-audio fields when the segment and the book-level
+    /// synthesis settings still match what the run used. `audio` is the
+    /// duration, or `None` for a failed segment.
+    pub(crate) fn record_segment_result(
+        &self,
+        book_id: &str,
+        segment_id: &str,
+        inputs: &SegmentInputs,
+        audio: Option<f32>,
+    ) -> Result<()> {
+        let mut book = match self.load(book_id) {
+            Ok(book) => book,
+            // The book was deleted while the job ran.
+            Err(CoreError::NotFound(_)) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let Some((chapter, index)) = find_segment_pos(&book, segment_id) else {
+            return Ok(());
+        };
+        if !inputs.matches(&book, &book.chapters[chapter].segments[index]) {
+            return Ok(());
+        }
+        let segment = &mut book.chapters[chapter].segments[index];
+        match audio {
+            Some(duration) => {
+                segment.tts_path = format!("{SEGMENT_DIR}/{segment_id}.mp3");
+                segment.tts_duration = duration;
+                segment.status = "done".to_string();
+            }
+            None => segment.status = "failed".to_string(),
+        }
+        self.save(&book)
+    }
+
     /// Path of a segment's generated audio. The id becomes a file name, so
     /// only a valid id is accepted. New caches are MP3; older books may
     /// still point at a `.wav` file through `tts_path`.
@@ -607,6 +676,19 @@ fn find_segment<'a>(book: &'a Audiobook, segment_id: &str) -> Option<&'a Audiobo
         .iter()
         .flat_map(|chapter| chapter.segments.iter())
         .find(|segment| segment.id == segment_id)
+}
+
+fn find_segment_pos(book: &Audiobook, segment_id: &str) -> Option<(usize, usize)> {
+    book.chapters
+        .iter()
+        .enumerate()
+        .find_map(|(chapter, value)| {
+            value
+                .segments
+                .iter()
+                .position(|segment| segment.id == segment_id)
+                .map(|segment| (chapter, segment))
+        })
 }
 
 /// The reference clip handed to the engine, prepared like the synthesize
@@ -810,11 +892,68 @@ fn segment_pronunciations(
     laverock_core::pronounce::combine(&book_level, &segment.pronunciations, true)
 }
 
+/// Inputs that determine one segment's audio, captured before synthesis.
+/// The result is merged into the current book only when none of these have
+/// changed since, so a concurrent edit is never rolled back and stale audio
+/// is never recorded as done.
+pub(crate) struct SegmentInputs {
+    engine_id: String,
+    book_voice_id: String,
+    params: std::collections::BTreeMap<String, String>,
+    book_pronunciations: Vec<Replacement>,
+    effect_preset: String,
+    text: String,
+    voice_id: String,
+    trim: bool,
+    gain_db: f32,
+    pronunciations: Vec<Replacement>,
+    ignore_global_pronounce: bool,
+}
+
+impl SegmentInputs {
+    fn capture(
+        book: &Audiobook,
+        chapter: usize,
+        segment: usize,
+        pronunciations: &[Replacement],
+    ) -> Self {
+        let value = &book.chapters[chapter].segments[segment];
+        Self {
+            engine_id: book.engine_id.trim().to_string(),
+            book_voice_id: book.voice_id.trim().to_string(),
+            params: book.params.clone(),
+            book_pronunciations: book.pronunciations.clone(),
+            effect_preset: book.effect_preset.trim().to_string(),
+            text: value.text.clone(),
+            voice_id: value.voice_id.trim().to_string(),
+            trim: value.trim,
+            gain_db: value.gain_db,
+            pronunciations: pronunciations.to_vec(),
+            ignore_global_pronounce: value.ignore_global_pronounce,
+        }
+    }
+
+    fn matches(&self, book: &Audiobook, segment: &AudiobookSegment) -> bool {
+        book.engine_id.trim() == self.engine_id.as_str()
+            && book.voice_id.trim() == self.book_voice_id.as_str()
+            && book.params == self.params
+            && book.pronunciations == self.book_pronunciations
+            && book.effect_preset.trim() == self.effect_preset.as_str()
+            && segment.text == self.text
+            && segment.voice_id.trim() == self.voice_id.as_str()
+            && segment.trim == self.trim
+            && segment.gain_db == self.gain_db
+            && segment.pronunciations == self.pronunciations
+            && segment.ignore_global_pronounce == self.ignore_global_pronounce
+    }
+}
+
 /// Synthesize the segments with text that still lack finished audio (or only
 /// `only`) into `segments/<id>.mp3`. A run with no explicit list resumes:
 /// segments already marked done are skipped, unless `force` is set, which
-/// re-runs every spoken segment. Finished segments are saved as they go, so a
-/// cancelled or failed run keeps the work already done.
+/// re-runs every spoken segment. Each finished segment is merged into the
+/// book as it goes, so a cancelled or failed run keeps the work already done
+/// without rolling back edits made during the run.
 ///
 /// `segment_done` is called with each finished segment's id and duration right
 /// after it is saved, so a UI can make it playable while the run continues.
@@ -856,7 +995,11 @@ pub fn synthesize(
     // and untouched segments.
     if force && !targets.is_empty() {
         mark_force_targets_pending(book, &targets);
-        store.save(book)?;
+        let ids: Vec<String> = targets
+            .iter()
+            .map(|&(chapter, segment)| book.chapters[chapter].segments[segment].id.clone())
+            .collect();
+        store.mark_segments_pending(&book.id, &ids)?;
     }
     let mut voices: HashMap<String, Voice> = HashMap::new();
     let mut done = 0;
@@ -866,10 +1009,11 @@ pub fn synthesize(
             break;
         }
         progress(step, total);
-        let (segment_id, audio) = {
+        let (segment_id, inputs, audio) = {
             let segment = &book.chapters[chapter].segments[segment_index];
             let pronunciations =
                 segment_pronunciations(global_pronunciations, &book.pronunciations, segment);
+            let inputs = SegmentInputs::capture(book, chapter, segment_index, &pronunciations);
             let audio = match synthesize_segment(
                 manager,
                 profiles,
@@ -890,20 +1034,17 @@ pub fn synthesize(
             ) {
                 Ok(audio) => audio,
                 Err(e) => {
-                    book.chapters[chapter].segments[segment_index].status = "failed".to_string();
-                    let _ = store.save(book);
+                    // Keep the failure on the current segment without
+                    // rolling back edits made during the run.
+                    let _ = store.record_segment_result(&book.id, &segment.id, &inputs, None);
                     return Err(e);
                 }
             };
-            (segment.id.clone(), audio)
+            (segment.id.clone(), inputs, audio)
         };
         store.write_segment_audio(&book.id, &segment_id, &audio)?;
         let duration = audio.samples.len() as f32 / audio.sample_rate.max(1) as f32;
-        let segment = &mut book.chapters[chapter].segments[segment_index];
-        segment.tts_path = format!("{SEGMENT_DIR}/{segment_id}.mp3");
-        segment.tts_duration = duration;
-        segment.status = "done".to_string();
-        store.save(book)?;
+        store.record_segment_result(&book.id, &segment_id, &inputs, Some(duration))?;
         // The audio file and book.json are both durable now, so the segment
         // can be played or exported before the rest of the run finishes.
         segment_done(&segment_id, duration);
@@ -1866,6 +2007,59 @@ mod tests {
         assert!(!segment.tts_path.is_empty(), "old audio path is kept");
         assert_eq!(segment.tts_duration, 0.1);
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_job_result_does_not_overwrite_a_concurrent_edit() {
+        let (store, dir) = store("concurrent-save");
+        let book = store.create("Book", "engine", "").unwrap();
+        let book = store
+            .update(
+                &book.id,
+                Update {
+                    chapters: Some(vec![chapter(
+                        "c1",
+                        "One",
+                        vec![segment("s1", "one"), segment("s2", "two")],
+                    )]),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        // The run captured cue 1 before the user edited it and renamed the
+        // book.
+        let inputs = SegmentInputs::capture(&book, 0, 0, &[]);
+        let mut chapters = book.chapters.clone();
+        chapters[0].segments[0].text = "one (edited)".into();
+        store
+            .update(
+                &book.id,
+                Update {
+                    name: Some("Renamed".into()),
+                    chapters: Some(chapters),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+
+        store
+            .record_segment_result(&book.id, "s1", &inputs, Some(1.5))
+            .unwrap();
+        let after = store.get(&book.id).unwrap();
+        assert_eq!(after.name, "Renamed");
+        assert_eq!(after.chapters[0].segments[0].text, "one (edited)");
+        assert!(after.chapters[0].segments[0].tts_path.is_empty());
+        assert_eq!(after.chapters[0].segments[0].status, "pending");
+
+        // An untouched segment still records its audio.
+        let inputs = SegmentInputs::capture(&book, 0, 1, &[]);
+        store
+            .record_segment_result(&book.id, "s2", &inputs, Some(1.0))
+            .unwrap();
+        let after = store.get(&book.id).unwrap();
+        assert_eq!(after.chapters[0].segments[1].tts_path, "segments/s2.mp3");
+        assert_eq!(after.chapters[0].segments[1].status, "done");
         let _ = fs::remove_dir_all(dir);
     }
 
