@@ -11,7 +11,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,8 +163,10 @@ impl Ffmpeg {
     }
 
     /// Mux the finished audio (and optional soft subtitles) back into the
-    /// source video. The picture is copied, never re-encoded.
-    pub fn mux_video(&self, opts: &MuxOptions) -> Result<()> {
+    /// source video. The picture is copied, never re-encoded. ffmpeg is
+    /// killed when `cancelled` returns true; the caller is expected to
+    /// remove the partial output file.
+    pub fn mux_video(&self, opts: &MuxOptions, cancelled: &dyn Fn() -> bool) -> Result<()> {
         let mut cmd = Command::new(&self.ffmpeg);
         cmd.args(["-y", "-v", "error", "-i"]).arg(opts.video);
         let mut next_input = 1;
@@ -217,14 +219,41 @@ impl Ffmpeg {
         cmd.arg(opts.output);
         hide_console(&mut cmd);
 
-        let result = cmd
-            .output()
+        let mut child = cmd
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|e| CoreError::UserError(export_failed(format!("ffmpeg: {e}"))))?;
-        if !result.status.success() {
-            return Err(CoreError::UserError(export_failed(stderr_detail(
-                &result.stderr,
-            ))));
+        let stderr = child.stderr.take().expect("piped stderr");
+        let stderr_handle = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::BufReader::new(stderr).read_to_end(&mut buf);
+            buf
+        });
+
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => break,
+                Ok(Some(_)) => {
+                    let stderr = stderr_handle.join().unwrap_or_default();
+                    return Err(CoreError::UserError(export_failed(stderr_detail(&stderr))));
+                }
+                Ok(None) if cancelled() => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stderr_handle.join();
+                    return Err(CoreError::UserError(export_failed("cancelled".into())));
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stderr_handle.join();
+                    return Err(CoreError::UserError(export_failed(format!("ffmpeg: {e}"))));
+                }
+            }
         }
+        let _ = stderr_handle.join();
         Ok(())
     }
 
