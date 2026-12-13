@@ -36,6 +36,24 @@ const RELEASES_URL: &str = "https://github.com/chen3feng/laverock/releases";
 
 struct ServerProcess(Mutex<Option<Child>>);
 
+/// The proxy fields of `<data>/settings.json`, read by the updater so it
+/// follows the same choice as model downloads.
+#[derive(Default, serde::Deserialize)]
+struct SavedProxySettings {
+    #[serde(default)]
+    proxy_mode: String,
+    #[serde(default)]
+    proxy: String,
+}
+
+/// How the updater should reach the network, from the saved settings.
+enum UpdaterProxy {
+    /// The user chose a direct connection; ignore environment proxies.
+    Direct,
+    /// A manual proxy URL, normalized for the HTTP client.
+    Url(String),
+}
+
 /// The update returned by the last successful check. `install_update` uses
 /// it so the download always matches what the user was shown.
 struct PendingUpdate(Mutex<Option<tauri_plugin_updater::Update>>);
@@ -310,12 +328,20 @@ async fn check_update(
 ) -> Result<Option<serde_json::Value>, String> {
     let endpoint = manifest_url(allow_prerelease);
     let endpoint = tauri::Url::parse(&endpoint).map_err(|e| e.to_string())?;
-    let updater = app
+    let mut builder = app
         .updater_builder()
         .endpoints(vec![endpoint])
-        .map_err(|e| e.to_string())?
-        .build()
         .map_err(|e| e.to_string())?;
+    match updater_proxy(&app) {
+        Some(UpdaterProxy::Direct) => builder = builder.no_proxy(),
+        Some(UpdaterProxy::Url(proxy)) => {
+            let proxy = tauri::Url::parse(&proxy).map_err(|e| e.to_string())?;
+            builder = builder.proxy(proxy);
+        }
+        // System (default): the updater's client follows the environment.
+        None => {}
+    }
+    let updater = builder.build().map_err(|e| e.to_string())?;
 
     let update = match updater.check().await {
         Ok(update) => update,
@@ -345,6 +371,38 @@ fn manifest_url(allow_prerelease: bool) -> String {
         ("LAVEROCK_UPDATE_MANIFEST_STABLE", STABLE_MANIFEST)
     };
     env::var(key).unwrap_or_else(|_| fallback.to_string())
+}
+
+/// Proxy choice from the app's saved settings. `None` means "follow the
+/// environment/system", which is the updater's default.
+fn updater_proxy(app: &tauri::AppHandle) -> Option<UpdaterProxy> {
+    let data_dir = resolve_data_dir(app)?;
+    let raw = std::fs::read_to_string(data_dir.join("settings.json")).ok()?;
+    let settings: SavedProxySettings = serde_json::from_str(&raw).ok()?;
+    match settings.proxy_mode.as_str() {
+        "direct" => Some(UpdaterProxy::Direct),
+        "manual" => {
+            let proxy = settings.proxy.trim();
+            (!proxy.is_empty()).then(|| UpdaterProxy::Url(normalize_proxy(proxy)))
+        }
+        _ => None,
+    }
+}
+
+/// Match the server's normalization: a bare `host:port` is an HTTP proxy
+/// and `socks5h://` is the remote-DNS spelling of `socks5://`.
+fn normalize_proxy(proxy: &str) -> String {
+    match proxy.find("://") {
+        Some(end) => {
+            let (scheme, rest) = proxy.split_at(end + 3);
+            if scheme.eq_ignore_ascii_case("socks5h://") {
+                format!("socks5://{rest}")
+            } else {
+                proxy.to_string()
+            }
+        }
+        None => format!("http://{proxy}"),
+    }
 }
 
 /// Download and install the update found by `check_update`, then relaunch.
@@ -502,11 +560,7 @@ fn spawn_server(app: &tauri::AppHandle, addr: SocketAddr) -> Result<Child, Strin
             .to_string()
     })?;
 
-    let data_dir = env::var("LAVEROCK_DATA_DIR")
-        .ok()
-        .map(PathBuf::from)
-        .or_else(|| default_data_dir(app))
-        .unwrap_or_else(|| PathBuf::from("data"));
+    let data_dir = resolve_data_dir(app).unwrap_or_else(|| PathBuf::from("data"));
     let _ = std::fs::create_dir_all(&data_dir);
 
     let mut cmd = Command::new(&bin);
@@ -555,6 +609,15 @@ fn default_data_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
         return Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"));
     }
     app.path().app_data_dir().ok()
+}
+
+/// Data directory the server will use, so the updater reads the same
+/// `settings.json` the user edits in the UI.
+fn resolve_data_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    env::var("LAVEROCK_DATA_DIR")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| default_data_dir(app))
 }
 
 fn server_binary() -> Option<PathBuf> {
@@ -719,7 +782,24 @@ fn wait_for_server(addr: SocketAddr, timeout: Duration) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_loopback_http_url;
+    use super::{is_loopback_http_url, normalize_proxy};
+
+    #[test]
+    fn proxy_urls_are_normalized_for_the_updater() {
+        assert_eq!(normalize_proxy("127.0.0.1:7890"), "http://127.0.0.1:7890");
+        assert_eq!(
+            normalize_proxy("http://127.0.0.1:7890"),
+            "http://127.0.0.1:7890"
+        );
+        assert_eq!(
+            normalize_proxy("socks5h://127.0.0.1:1080"),
+            "socks5://127.0.0.1:1080"
+        );
+        assert_eq!(
+            normalize_proxy("SOCKS5H://127.0.0.1:1080"),
+            "socks5://127.0.0.1:1080"
+        );
+    }
 
     #[test]
     fn accepts_loopback_export_urls() {

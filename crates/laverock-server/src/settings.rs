@@ -122,6 +122,20 @@ impl Settings {
         env
     }
 
+    /// The proxy a network request should use, following the saved mode.
+    /// `system_proxy` is the result of [`crate::proxy::system`], used only
+    /// in [`ProxyMode::System`].
+    pub fn proxy_for(&self, system_proxy: Option<String>) -> Option<String> {
+        match self.proxy_mode {
+            ProxyMode::System => system_proxy,
+            ProxyMode::Manual => {
+                let proxy = self.proxy.trim();
+                (!proxy.is_empty()).then(|| proxy.to_string())
+            }
+            ProxyMode::Direct => None,
+        }
+    }
+
     /// The workspace's `models` and `tools` directories, or `None` when no
     /// workspace is set (the caller keeps its launcher defaults).
     pub fn workspace_paths(&self) -> Option<(PathBuf, PathBuf)> {
@@ -481,6 +495,32 @@ mod tests {
         assert!(settings
             .download_env(Some("http://127.0.0.1:7890"))
             .is_empty());
+    }
+
+    #[test]
+    fn proxy_for_follows_the_saved_mode() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            settings.proxy_for(Some("http://127.0.0.1:7890".into())),
+            Some("http://127.0.0.1:7890".into())
+        );
+
+        settings.proxy_mode = ProxyMode::Manual;
+        settings.proxy = "  http://127.0.0.1:10808  ".into();
+        assert_eq!(
+            settings.proxy_for(Some("http://127.0.0.1:7890".into())),
+            Some("http://127.0.0.1:10808".into())
+        );
+
+        settings.proxy_mode = ProxyMode::Direct;
+        assert_eq!(
+            settings.proxy_for(Some("http://127.0.0.1:7890".into())),
+            None
+        );
+
+        settings.proxy_mode = ProxyMode::Manual;
+        settings.proxy.clear();
+        assert_eq!(settings.proxy_for(None), None);
     }
 
     #[test]

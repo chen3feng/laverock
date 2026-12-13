@@ -40,11 +40,20 @@ async fn health(State(state): State<AppState>) -> impl axum::response::IntoRespo
 /// Whether a newer release exists. The desktop app installs updates itself
 /// through the Tauri plugin; a browser only needs the version and a link.
 async fn update_check(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
-    let channel = state.settings.get().update_channel;
-    let status = tokio::task::spawn_blocking(move || crate::update::check(channel))
-        .await
-        .map_err(|e| ApiError::internal(format!("update check failed: {e}")))?
-        .map_err(ApiError::bad_gateway)?;
+    let settings = state.settings.get();
+    // Discovering the system proxy may run a command (registry, scutil), so
+    // keep it off the async runtime along with the blocking HTTP request.
+    let status = tokio::task::spawn_blocking(move || {
+        let system_proxy = match settings.proxy_mode {
+            crate::settings::ProxyMode::System => crate::proxy::system(),
+            _ => None,
+        };
+        let proxy = settings.proxy_for(system_proxy);
+        crate::update::check(settings.update_channel, proxy.as_deref())
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("update check failed: {e}")))?
+    .map_err(ApiError::bad_gateway)?;
     serde_json::to_value(status)
         .map(Json)
         .map_err(|e| ApiError::internal(e.to_string()))
