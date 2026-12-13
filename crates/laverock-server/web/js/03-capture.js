@@ -26,6 +26,9 @@ class Capture {
     // Guards the async decode when the user picks a second file before
     // the first one finishes converting.
     this.loadSeq = 0;
+    // Bumped whenever the clip is replaced, so a transcription that was
+    // started for the previous clip cannot deliver its result.
+    this.transcribeSeq = 0;
     // Voice conversion records source audio, not a reference clip: there
     // is nothing to transcribe.
     this.autoTranscribe = autoTranscribe;
@@ -78,6 +81,14 @@ class Capture {
     }
   }
 
+  // The clip is about to be replaced: a transcription still running for
+  // the old clip must not report its result, and the new clip may start
+  // its own right away.
+  invalidateTranscription() {
+    this.transcribeSeq += 1;
+    if (this.transcribing) this.setTranscribing(false);
+  }
+
   // Send the current clip to the on-device STT model. Resolves with the
   // text; null when nothing is selected or transcription is unavailable.
   // `record` keeps the result in history; automatic passes skip it.
@@ -87,9 +98,10 @@ class Capture {
       toast(t("ui.install_the_sensevoice_speech_to"), true);
       return null;
     }
+    const seq = this.transcribeSeq;
     this.setTranscribing(true);
     try {
-      if (this.detailed) return await this.transcribeStream(record);
+      if (this.detailed) return await this.transcribeStream(record, seq);
       const fd = new FormData();
       fd.append('audio', this.blob, this.filename || 'reference.wav');
       if (record) fd.append('record', '1');
@@ -102,23 +114,26 @@ class Capture {
         throw new Error(body.error || res.statusText);
       }
       const body = await res.json();
+      if (seq !== this.transcribeSeq) return null;
       const text = body.text;
       if (!text) throw new Error(t("ui.no_speech_recognized"));
       this.onTranscribed(text, null);
       if (this.fileLabel) this.setInfo(this.fileLabel);
       return text;
     } catch (e) {
-      if (this.fileLabel) this.setInfo(this.fileLabel);
-      toast((t("ui.transcription_failed")) + e.message, true);
+      if (seq === this.transcribeSeq) {
+        if (this.fileLabel) this.setInfo(this.fileLabel);
+        toast((t("ui.transcription_failed")) + e.message, true);
+      }
       return null;
     } finally {
-      this.setTranscribing(false);
+      if (seq === this.transcribeSeq) this.setTranscribing(false);
     }
   }
 
   // Detailed mode streams: cues arrive while the model works through the
   // clip, and the `done` event carries the finished transcript.
-  async transcribeStream(record) {
+  async transcribeStream(record, seq) {
     const fd = new FormData();
     fd.append('audio', this.blob, this.filename || 'reference.wav');
     if (record) fd.append('record', '1');
@@ -133,12 +148,15 @@ class Capture {
     let transcript = null;
     let failure = null;
     await readSse(res, {
-      segment: (segment) => this.onProgress(segment),
+      segment: (segment) => {
+        if (seq === this.transcribeSeq) this.onProgress(segment);
+      },
       done: (body) => { transcript = body; },
       error: (body) => {
         failure = new Error((body && body.message) || t('ui.transcription_failed'));
       },
     });
+    if (seq !== this.transcribeSeq) return null;
     if (failure) throw failure;
     if (!transcript || !transcript.text) {
       throw new Error(t('ui.no_speech_recognized'));
@@ -154,6 +172,7 @@ class Capture {
   // recording — so the server keeps its single WAV parser.
   async loadFile(f) {
     const seq = (this.loadSeq += 1);
+    this.invalidateTranscription();
     this.blob = null;
     this.filename = null;
     this.fileLabel = '';
@@ -187,8 +206,10 @@ class Capture {
 
   clear() {
     if (this.recording) this.stop({ autoTranscribe: false });
-    // Drop an in-flight file decode so it cannot restore the clip.
+    // Drop an in-flight file decode so it cannot restore the clip, and the
+    // result of a transcription started for it.
     this.loadSeq += 1;
+    this.invalidateTranscription();
     this.blob = null;
     this.filename = null;
     this.fileLabel = '';
@@ -370,6 +391,9 @@ class Capture {
 
     const raw = concatFloat(this.chunks);
     const down = downsample(raw, this.ratio);
+    // The clip is replaced by the recording; anything still transcribing
+    // the previous clip must not report its result.
+    this.invalidateTranscription();
     this.blob = new Blob([encodeWav(down, 24000)], { type: 'audio/wav' });
     this.filename = 'mic-reference.wav';
     this.fileLabel = `${t("ui.microphone_recording")} · ${(down.length / 24000).toFixed(1)}s`;
