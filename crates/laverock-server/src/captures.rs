@@ -35,6 +35,22 @@ pub(crate) const ORIGINAL_CAPTURE_FILE: &str = "capture.original.wav";
 /// of one take onto the start of the next, short enough to stay natural.
 const COMBINE_GAP_SECS: f32 = 0.12;
 
+/// Remove staged files an enhancement left behind when it was killed
+/// between writing them and swapping them in. They are not referenced by
+/// any manifest, so they can only be leftovers of an interrupted run.
+fn remove_stale_staged(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') && name.ends_with(".tmp") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptureMeta {
     pub id: String,
@@ -308,6 +324,11 @@ impl CaptureStore {
         let raw = fs::read_to_string(dir.join("capture.json"))?;
         let mut meta: CaptureMeta = serde_json::from_str(&raw)?;
 
+        // A run killed mid-swap leaves its staged files here; they are not
+        // part of any manifest, so the next run starts from a clean slate.
+        remove_stale_staged(&dir);
+
+        let capture = dir.join(CAPTURE_FILE);
         let original = dir.join(ORIGINAL_CAPTURE_FILE);
         let source = if original.is_file() {
             fs::read(&original)?
@@ -315,15 +336,40 @@ impl CaptureStore {
             // Nothing was processed before; there is nothing to revert.
             return Ok(meta);
         } else {
-            fs::read(dir.join(CAPTURE_FILE))?
+            fs::read(&capture)?
         };
 
         let mut prepared = reference::prepare(&source, true)?;
         let enhancement = Self::apply_enhancement(&mut prepared, &source, mode, Some(enhancer))?;
 
-        fs::write(dir.join(CAPTURE_FILE), &prepared.wav)?;
-        if let Some(original) = &prepared.original {
-            fs::write(dir.join(ORIGINAL_CAPTURE_FILE), original)?;
+        // Stage every new file first, swap the audio in with a rename, and
+        // write the manifest last. A crash before the final write keeps the
+        // previous audio, and the clip is never truncated in place.
+        let staged_capture = reference::write_staged(&capture, &prepared.wav)?;
+        let staged_original = match &prepared.original {
+            // The untouched upload stays byte-identical across runs, so it
+            // is only written the first time.
+            Some(bytes) if !original.is_file() => match reference::write_staged(&original, bytes) {
+                Ok(staged) => Some(staged),
+                Err(e) => {
+                    let _ = fs::remove_file(&staged_capture);
+                    return Err(e);
+                }
+            },
+            _ => None,
+        };
+        let swap = || -> std::io::Result<()> {
+            if let Some(staged) = &staged_original {
+                fs::rename(staged, &original)?;
+            }
+            fs::rename(&staged_capture, &capture)
+        };
+        if let Err(e) = swap() {
+            let _ = fs::remove_file(&staged_capture);
+            if let Some(staged) = &staged_original {
+                let _ = fs::remove_file(staged);
+            }
+            return Err(e.into());
         }
         meta.reference = Some(prepared.facts.clone());
         meta.sha256 = sha256_hex(&prepared.wav);
@@ -717,6 +763,41 @@ mod tests {
             Some(wav),
             "the untouched upload is served back verbatim"
         );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn enhancement_swaps_the_audio_atomically_and_keeps_the_hash_in_step() {
+        let (store, dir) = store();
+        let wav = tone(2.0);
+        let take = store.create("a", "文字", &wav, false).expect("create");
+        let take_dir = dir.join("captures").join(&take.id);
+        // As if the take had been enhanced before: the untouched upload is
+        // kept next to the processed audio.
+        fs::write(take_dir.join(ORIGINAL_CAPTURE_FILE), &wav).expect("original");
+        fs::write(take_dir.join(CAPTURE_FILE), tone_at(2.0, 330.0)).expect("processed");
+        // A run killed mid-swap leaves a staged file behind.
+        let stale = take_dir.join(".capture.wav.1.2.tmp");
+        fs::write(&stale, b"stale").expect("staged");
+
+        let enhancer = Enhancer::discover(&dir.join("models"), None);
+        let reverted = store
+            .enhance(&take.id, EnhanceMode::Off, &enhancer)
+            .expect("revert");
+
+        let audio = fs::read(take_dir.join(CAPTURE_FILE)).expect("audio");
+        assert_eq!(audio, wav, "the original is restored byte for byte");
+        assert_eq!(sha256_hex(&audio), reverted.sha256);
+        assert!(
+            !stale.exists(),
+            "a staged file from a killed run is dropped"
+        );
+        let leftovers = fs::read_dir(&take_dir)
+            .expect("dir")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0, "the swap leaves no temp files behind");
         fs::remove_dir_all(&dir).ok();
     }
 }

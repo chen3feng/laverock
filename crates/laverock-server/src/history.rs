@@ -8,6 +8,7 @@
 //!   <data_dir>/history/<id>/segments.json  (timed transcript cues, optional)
 //!   <data_dir>/history/<id>/input.wav      (voice conversion source, optional)
 
+use crate::reference::write_atomic;
 use laverock_core::{decode_wav, CoreError, Result, TaskKind, TranscriptSegment};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -601,13 +602,6 @@ fn random_suffix() -> u16 {
             .unwrap_or(0),
     );
     (h.finish() & 0xffff) as u16
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
 }
 
 #[cfg(test)]

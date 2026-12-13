@@ -315,9 +315,7 @@ impl SettingsStore {
     pub fn update(&self, settings: Settings) -> Result<Settings> {
         let settings = settings.normalize()?;
         let bytes = serde_json::to_vec_pretty(&settings)?;
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, bytes)?;
-        fs::rename(&tmp, &self.path)?;
+        crate::reference::write_atomic(&self.path, &bytes)?;
         *self.current.lock().expect("settings lock poisoned") = settings.clone();
         Ok(settings)
     }

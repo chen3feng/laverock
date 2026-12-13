@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -168,12 +168,40 @@ pub fn random_suffix() -> u16 {
     (h.finish() & 0xffff) as u16
 }
 
-/// Manifests are `*.json`, so the temp file lands next to them as
-/// `profile.json.tmp` / `capture.json.tmp`.
+/// A sibling of `path` no other writer will pick. The pid keeps two
+/// processes apart, the counter two threads (or two calls) in one process.
+/// It shares `path`'s directory, so renaming it over `path` is atomic.
+pub fn temp_sibling(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()))
+}
+
+/// Write `bytes` to a [`temp_sibling`] of `path`. The caller renames it
+/// into place once the rest of the record it describes is ready; the temp
+/// file is removed when the write fails.
+pub fn write_staged(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let tmp = temp_sibling(path);
+    if let Err(e) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(tmp)
+}
+
+/// Replace `path` with `bytes` atomically. Concurrent writers each stage
+/// under their own name, so they cannot clobber each other's temp file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)?;
+    let tmp = write_staged(path, bytes)?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 
@@ -192,5 +220,42 @@ mod tests {
         assert_eq!(kept.wav, wav);
         assert!(kept.original.is_none());
         assert_eq!(kept.facts.trimmed_secs, 0.0);
+    }
+
+    #[test]
+    fn concurrent_atomic_writes_keep_one_complete_payload() {
+        let dir = std::env::temp_dir().join(format!(
+            "laverock-atomic-{}-{}",
+            std::process::id(),
+            random_suffix()
+        ));
+        fs::create_dir_all(&dir).expect("create");
+        let path = dir.join("capture.json");
+        let payload = |n: usize| format!(r#"{{"writer":{n},"padding":"{}"}}"#, "x".repeat(4096));
+        // Eight writers racing on the same file must never share a temp
+        // name, so the file always ends up holding one whole payload.
+        let writers: Vec<_> = (0..8)
+            .map(|n| {
+                let path = path.clone();
+                let body = payload(n);
+                std::thread::spawn(move || write_atomic(&path, body.as_bytes()))
+            })
+            .collect();
+        for writer in writers {
+            writer.join().expect("thread").expect("write");
+        }
+        let written = fs::read_to_string(&path).expect("read");
+        assert!(
+            (0..8).any(|n| written == payload(n)),
+            "mixed payload: {written}"
+        );
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temps: {leftovers:?}");
+        fs::remove_dir_all(&dir).ok();
     }
 }
