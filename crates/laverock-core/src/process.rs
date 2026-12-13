@@ -3,9 +3,10 @@
 use crate::CoreError;
 use std::{
     io,
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus},
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Windows `CREATE_NO_WINDOW`: start a console program without a console.
@@ -114,6 +115,44 @@ pub fn wait_controlled(child: &mut Child, control: &RunControl) -> io::Result<En
     }
 }
 
+/// A per-request temporary directory that is deleted when dropped.
+///
+/// Synthesis calls write reference/input WAVs here before starting a child
+/// process. The guard makes every return path clean up: spawn failure,
+/// cancellation, non-zero exit, and unreadable or corrupt output.
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    /// Create a uniquely named directory under the system temp dir.
+    pub fn create(prefix: &str) -> io::Result<Self> {
+        let path = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&path)?;
+        Ok(Self(path))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// A file path inside the directory.
+    pub fn join(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +215,21 @@ mod tests {
             .expect("error")
             .to_string()
             .contains("timed out"));
+    }
+
+    #[test]
+    fn a_temp_dir_is_removed_when_the_guard_drops() {
+        let path;
+        {
+            let tmp = TempDir::create("laverock-test-temp").expect("create");
+            path = tmp.join("reference.wav");
+            std::fs::write(&path, b"RIFF").expect("write");
+            assert!(path.is_file());
+        }
+        assert!(
+            !path.exists(),
+            "drop must remove the directory and its files"
+        );
     }
 
     #[test]

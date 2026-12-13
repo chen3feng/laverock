@@ -18,7 +18,7 @@
 //! flags and resident options live in `families/<family>.rs`.
 
 use crate::i18n::{self, Key};
-use crate::process::{wait_controlled, Ended};
+use crate::process::{wait_controlled, Ended, TempDir};
 use crate::{
     decode_wav, decode_wav_channels, encode_wav, hide_console, trim_reference, Audio,
     AudioCppManifest, AudioCppTaskManifest, ConvertRequest, CoreError, Manifest, ModelSpec,
@@ -596,16 +596,10 @@ impl SpeechEngine for AudioCppEngine {
 
         let _guard = self.run_lock.lock().expect("audiocpp run lock");
 
-        let tmp = std::env::temp_dir().join(format!(
-            "laverock-{}-{}-{}",
-            self.family.cli_name(),
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(0)
-        ));
-        std::fs::create_dir_all(&tmp).map_err(CoreError::from)?;
+        // Removed on drop, so every early return below (spawn failure,
+        // non-zero exit, unreadable output) cleans up after itself.
+        let tmp = TempDir::create(&format!("laverock-{}", self.family.cli_name()))
+            .map_err(CoreError::from)?;
         let out_wav = tmp.join("out.wav");
         let ref_wav = if has_prompt {
             // audio.cpp takes the prompt as a WAV path on every request and
@@ -682,7 +676,6 @@ impl SpeechEngine for AudioCppEngine {
                         .map_err(|failure| failure.error)?
                     }
                 };
-            let _ = std::fs::remove_dir_all(&tmp);
             return Ok(audio);
         }
 
@@ -828,8 +821,6 @@ impl SpeechEngine for AudioCppEngine {
             let (samples, rate) = decode_wav(&bytes)?;
             (samples, rate, 1)
         };
-
-        let _ = std::fs::remove_dir_all(&tmp);
 
         Ok(Audio {
             samples,
@@ -980,16 +971,10 @@ impl AudioCppEngine {
     ) -> Result<Audio> {
         let _guard = self.run_lock.lock().expect("audiocpp run lock");
 
-        let tmp = std::env::temp_dir().join(format!(
-            "laverock-{}-{}-{}",
-            self.family_name,
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(0)
-        ));
-        std::fs::create_dir_all(&tmp).map_err(CoreError::from)?;
+        // Removed on drop, so every early return below (spawn failure,
+        // non-zero exit, unreadable output) cleans up after itself.
+        let tmp =
+            TempDir::create(&format!("laverock-{}", self.family_name)).map_err(CoreError::from)?;
         let out_wav = tmp.join("out.wav");
 
         let input_wav = match input {
@@ -1044,7 +1029,6 @@ impl AudioCppEngine {
                 control,
             )?
         };
-        let _ = std::fs::remove_dir_all(&tmp);
         Ok(audio)
     }
 
@@ -1819,6 +1803,32 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_failed_run_leaves_no_temp_directory() {
+        let dir = args_dir("temp-cleanup");
+        let engine = fixture(&dir, "dots");
+        // Report where the runner was told to write, then fail. The engine
+        // already wrote the reference WAV into that directory.
+        std::fs::write(
+            dir.join("fake_cli.sh"),
+            "#!/usr/bin/env bash\nout=\"\"\nwhile [ $# -gt 0 ]; do\n             [ \"$1\" = \"--out\" ] && out=$2\nshift\ndone\n             printf '%s' \"$out\" > \"$(dirname \"$0\")/out-path.txt\"\nexit 3\n",
+        )
+        .unwrap();
+
+        let error = engine.synthesize(&request(&[])).unwrap_err();
+        assert!(error.to_string().contains("退出码"), "{error}");
+
+        let out =
+            std::fs::read_to_string(dir.join("out-path.txt")).expect("runner recorded its path");
+        let tmp = Path::new(out.trim()).parent().expect("parent directory");
+        assert!(
+            !tmp.exists(),
+            "failed synthesis left its temp directory: {}",
+            tmp.display()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

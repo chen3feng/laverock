@@ -15,7 +15,7 @@
 //! text (see [`MAX_CHUNK_CHARS`]), so the engine splits the text into
 //! sentence-sized pieces, synthesises each one and joins the results.
 
-use crate::process::{wait_controlled, Ended};
+use crate::process::{wait_controlled, Ended, TempDir};
 use crate::{
     cap_silences, decode_wav, encode_wav, hide_console, resample_mono, segment::LongTextPolicy,
     trim_silence, Audio, CoreError, Manifest, Result, SpeechEngine, SynthRequest,
@@ -306,16 +306,10 @@ impl SpeechEngine for MossTtsEngine {
     fn synthesize(&self, req: &SynthRequest) -> Result<Audio> {
         let _guard = self.run_lock.lock().expect("mosstts run lock");
 
-        let tmp = std::env::temp_dir().join(format!(
-            "laverock-mosstts-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(0)
-        ));
-        std::fs::create_dir_all(&tmp).map_err(CoreError::from)?;
-        let reference = self.write_reference(req, &tmp)?;
+        // Removed on drop, so every early return below (spawn failure,
+        // non-zero exit, unreadable output) cleans up after itself.
+        let tmp = TempDir::create("laverock-mosstts").map_err(CoreError::from)?;
+        let reference = self.write_reference(req, tmp.path())?;
 
         // Per-request language choice overrides the manifest default.
         let language = req
@@ -386,8 +380,6 @@ impl SpeechEngine for MossTtsEngine {
         let capped = cap_silences(&chunk_samples, rate, MAX_OUTPUT_PAUSE_SECS);
         let mut samples = trim_silence(&capped, rate, 0.1).into_owned();
         fade_edges(&mut samples, rate);
-
-        let _ = std::fs::remove_dir_all(&tmp);
 
         Ok(Audio::mono(samples, rate as i32))
     }

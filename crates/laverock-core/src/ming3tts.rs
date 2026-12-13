@@ -13,7 +13,7 @@
 //!   ip            task IP (built-in preset voices, no reference needed)
 
 use crate::i18n::{self, Key};
-use crate::process::{wait_controlled, Ended};
+use crate::process::{wait_controlled, Ended, TempDir};
 use crate::{
     decode_wav, encode_wav, hide_console, Audio, CoreError, Manifest, ProgressEvent, Result,
     SpeechEngine, SynthRequest,
@@ -140,15 +140,9 @@ impl SpeechEngine for Ming3TtsEngine {
 
         let _guard = self.run_lock.lock().expect("ming3tts run lock");
 
-        let tmp = std::env::temp_dir().join(format!(
-            "laverock-ming3tts-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(0)
-        ));
-        std::fs::create_dir_all(&tmp).map_err(CoreError::from)?;
+        // Removed on drop, so every early return below (spawn failure,
+        // non-zero exit, unreadable output) cleans up after itself.
+        let tmp = TempDir::create("laverock-ming3tts").map_err(CoreError::from)?;
         let out_wav = tmp.join("out.wav");
 
         let mut cmd = Command::new(&self.python);
@@ -292,8 +286,6 @@ impl SpeechEngine for Ming3TtsEngine {
         let bytes = std::fs::read(&out_wav)
             .map_err(|e| CoreError::Synth(format!("runner produced no audio: {e}")))?;
         let (samples, sample_rate) = decode_wav(&bytes)?;
-
-        let _ = std::fs::remove_dir_all(&tmp);
 
         Ok(Audio::mono(samples, sample_rate))
     }

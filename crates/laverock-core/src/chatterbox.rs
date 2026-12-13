@@ -9,7 +9,7 @@
 //! offline.
 
 use crate::i18n::{self, Key};
-use crate::process::{wait_controlled, Ended};
+use crate::process::{wait_controlled, Ended, TempDir};
 use crate::{
     decode_wav, encode_wav, hide_console, trim_trailing_low_level, Audio, CoreError, Manifest,
     ProgressEvent, Result, SpeechEngine, SynthRequest,
@@ -89,15 +89,9 @@ impl SpeechEngine for ChatterboxEngine {
 
         let _guard = self.run_lock.lock().expect("chatterbox run lock");
 
-        let tmp = std::env::temp_dir().join(format!(
-            "laverock-chatterbox-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(0)
-        ));
-        std::fs::create_dir_all(&tmp).map_err(CoreError::from)?;
+        // Removed on drop, so every early return below (spawn failure,
+        // non-zero exit, unreadable output) cleans up after itself.
+        let tmp = TempDir::create("laverock-chatterbox").map_err(CoreError::from)?;
         let out_wav = tmp.join("out.wav");
 
         let mut cmd = Command::new(&self.python);
@@ -213,8 +207,6 @@ impl SpeechEngine for ChatterboxEngine {
         // the text ends (several seconds in the worst case). It is above
         // digital silence, so trim it against the clip's own level.
         let samples = trim_trailing_low_level(&samples, sample_rate.max(1) as u32).into_owned();
-
-        let _ = std::fs::remove_dir_all(&tmp);
 
         Ok(Audio::mono(samples, sample_rate))
     }
