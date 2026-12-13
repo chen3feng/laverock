@@ -19,6 +19,10 @@ use std::{
 
 pub const MAX_REFERENCE_BYTES: usize = 20 * 1024 * 1024;
 
+/// Request body limit for routes that take one reference upload: the clip
+/// cap plus room for the multipart framing the browser adds around it.
+pub const MAX_REFERENCE_BODY_BYTES: usize = MAX_REFERENCE_BYTES + 1024 * 1024;
+
 /// Silence kept at each end when a recording is trimmed at ingest. Dead
 /// air carries no timbre and conditioning models (MOSS-TTS in particular)
 /// pick up the rhythm of their prompt, so the margins are kept small.
