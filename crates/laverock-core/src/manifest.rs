@@ -770,19 +770,10 @@ impl Manifest {
                     ("More steps are steadier but slower.", "越多越稳但越慢"),
                 ),
             ],
+            // VoxCPM2 runs on audio.cpp, whose CLI and resident server
+            // expose no speed control. The old slider here was ignored, so
+            // the output never changed; leave it out rather than mislead.
             EngineKind::VoxCpm2 => vec![
-                ParamSpec::slider(
-                    "speed",
-                    ("Speed", "语速"),
-                    1.0,
-                    0.5,
-                    2.0,
-                    0.1,
-                    (
-                        "Higher is faster; the voice itself is unchanged.",
-                        "越大语速越快，不改变音色",
-                    ),
-                ),
                 ParamSpec::int_slider(
                     "num_steps",
                     ("Diffusion steps", "扩散步数"),
@@ -2543,6 +2534,25 @@ mod tests {
         let params = manifest.parameters_or_defaults();
         let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["speed"]);
+    }
+
+    #[test]
+    fn voxcpm2_does_not_offer_an_unused_speed_control() {
+        let raw = r#"{
+            "id": "voxcpm2",
+            "kind": "voxcpm2",
+            "name": "VoxCPM2",
+            "voxcpm2": {
+                "binary": "/tools/audiocpp/audiocpp_cli",
+                "model": "voxcpm2-q8_0.gguf"
+            }
+        }"#;
+        let manifest: Manifest = serde_json::from_str(raw).expect("valid manifest");
+        // audio.cpp has no speed option for this family, so a slider would
+        // silently do nothing.
+        let params = manifest.parameters_or_defaults();
+        let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["num_steps", "guidance", "seed"]);
     }
 
     #[test]
