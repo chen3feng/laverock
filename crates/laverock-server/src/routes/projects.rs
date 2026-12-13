@@ -489,7 +489,8 @@ async fn synthesize_project(
                 return;
             }
         };
-        let report = |step: usize, total: usize| {            let value = if total == 0 {
+        let report = |step: usize, total: usize| {
+            let value = if total == 0 {
                 0.0
             } else {
                 step as f32 / total as f32
@@ -503,13 +504,7 @@ async fn synthesize_project(
         };
         let cancelled = || worker.is_cancelled();
         match dubbing::synthesize(
-            &store,
-            &manager,
-            &profiles,
-            &project,
-            &only,
-            &report,
-            &cancelled,
+            &store, &manager, &profiles, &project, &only, &report, &cancelled,
         ) {
             Ok(count) if worker.is_cancelled() => worker.finish_cancelled(count as u32),
             Ok(count) => worker.finish(count as u32),

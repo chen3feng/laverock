@@ -679,13 +679,16 @@ fn find_segment<'a>(book: &'a Audiobook, segment_id: &str) -> Option<&'a Audiobo
 }
 
 fn find_segment_pos(book: &Audiobook, segment_id: &str) -> Option<(usize, usize)> {
-    book.chapters.iter().enumerate().find_map(|(chapter, value)| {
-        value
-            .segments
-            .iter()
-            .position(|segment| segment.id == segment_id)
-            .map(|segment| (chapter, segment))
-    })
+    book.chapters
+        .iter()
+        .enumerate()
+        .find_map(|(chapter, value)| {
+            value
+                .segments
+                .iter()
+                .position(|segment| segment.id == segment_id)
+                .map(|segment| (chapter, segment))
+        })
 }
 
 /// The reference clip handed to the engine, prepared like the synthesize

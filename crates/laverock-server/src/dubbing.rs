@@ -5,11 +5,11 @@
 //! come next and reuse the same files. The worker is blocking (engines are),
 //! so the HTTP layer runs it on the blocking pool and reports through a job.
 
+pub use crate::projects::speech_text;
 use crate::{
     profiles::ProfileStore,
     projects::{self, Project, ProjectStore},
 };
-pub use crate::projects::speech_text;
 use laverock_core::{
     decode_wav, encode_wav, resample_mono, trim_silence, Audio, CoreError, EngineManager, Result,
     SynthRequest,
