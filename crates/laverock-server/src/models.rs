@@ -17,6 +17,7 @@ use laverock_core::{
     hide_console, CoreError, EngineInfo, EngineManager, License, Localized, Result, TaskKind,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Write},
@@ -1304,7 +1305,20 @@ fn bash_shell_from(root: PathBuf, bundled: bool, downloaded: bool) -> BashShell 
 /// silent switches are `-y` (assume yes) and `-o<dir>` (no space before the
 /// path).
 const PORTABLE_GIT_VERSION: &str = "2.56.1";
-const PORTABLE_GIT_WINDOWS_N: u32 = 2;
+/// SHA-256 of the PortableGit assets we may execute, preferred first. The
+/// `.windows.N` suffix is bumped in place by the upstream release, so each
+/// revision is pinned separately; a download that does not match is never
+/// run.
+const PORTABLE_GIT_SHA256: &[(u32, &str)] = &[
+    (
+        2,
+        "61c3b2828a05e801c8b0f70abfd6df3d8af8c25dfd117d96aadb28f6f326f391",
+    ),
+    (
+        1,
+        "9dd04a608ceb5f6ab32a73709e0ecb159d211da71b697c45ff81f6dd0c6b49c7",
+    ),
+];
 
 fn portable_git_asset(version: &str, n: u32) -> String {
     let suffix = if n == 1 {
@@ -1347,18 +1361,30 @@ fn download_portable_git(
     let archive = downloads.join("PortableGit.7z.exe");
     let _ = std::fs::remove_file(&archive);
 
-    // The pinned release first, then neighbouring .windows.N revisions (Git
-    // for Windows bumps that suffix in place). LAVEROCK_MINGIT_URL points the
-    // download at a mirror.
-    let urls: Vec<String> = match std::env::var("LAVEROCK_MINGIT_URL") {
-        Ok(url) if !url.trim().is_empty() => vec![url],
-        _ => {
-            let mut ns = vec![PORTABLE_GIT_WINDOWS_N];
-            ns.extend(1..=6u32);
-            ns.into_iter()
-                .map(|n| portable_git_url(PORTABLE_GIT_VERSION, n))
-                .collect()
+    // The pinned release first, then older `.windows.N` revisions (Git for
+    // Windows bumps that suffix in place). LAVEROCK_MINGIT_URL points the
+    // download at a mirror; it must serve one of the pinned assets, or name
+    // its own SHA-256 in LAVEROCK_MINGIT_SHA256.
+    let candidates: Vec<(String, Vec<String>)> = match std::env::var("LAVEROCK_MINGIT_URL") {
+        Ok(url) if !url.trim().is_empty() => {
+            let expected = match std::env::var("LAVEROCK_MINGIT_SHA256") {
+                Ok(hash) if !hash.trim().is_empty() => vec![hash.trim().to_ascii_lowercase()],
+                _ => PORTABLE_GIT_SHA256
+                    .iter()
+                    .map(|(_, hash)| hash.to_string())
+                    .collect(),
+            };
+            vec![(url.trim().to_string(), expected)]
         }
+        _ => PORTABLE_GIT_SHA256
+            .iter()
+            .map(|(n, hash)| {
+                (
+                    portable_git_url(PORTABLE_GIT_VERSION, *n),
+                    vec![hash.to_string()],
+                )
+            })
+            .collect(),
     };
 
     append_log(
@@ -1374,8 +1400,8 @@ fn download_portable_git(
     );
     let mut fetched = false;
     let mut last_error = String::new();
-    for url in &urls {
-        match fetch_to_file(url, &archive, jobs, id, proxy) {
+    for (url, expected) in &candidates {
+        match fetch_to_file(url, &archive, jobs, id, proxy, expected) {
             Ok(()) => {
                 fetched = true;
                 break;
@@ -1457,13 +1483,16 @@ fn normalize_proxy(proxy: &str) -> String {
 }
 
 /// Stream one URL into `dest`, updating the job's progress from the
-/// Content-Length when the server sends one.
+/// Content-Length when the server sends one. The bytes must hash to one of
+/// `expected`; a mismatch is an error, so the caller never runs a tampered
+/// executable.
 fn fetch_to_file(
     url: &str,
     dest: &Path,
     jobs: &Arc<Mutex<HashMap<String, Job>>>,
     id: &str,
     proxy: Option<&str>,
+    expected: &[String],
 ) -> std::result::Result<(), String> {
     let mut builder = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(20))
@@ -1487,6 +1516,7 @@ fn fetch_to_file(
     let file =
         std::fs::File::create(dest).map_err(|e| format!("无法写入 {}：{e}", dest.display()))?;
     let mut file = std::io::BufWriter::new(file);
+    let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut got = 0u64;
     loop {
@@ -1498,6 +1528,7 @@ fn fetch_to_file(
         }
         file.write_all(&buf[..n])
             .map_err(|e| format!("写入下载文件失败：{e}"))?;
+        hasher.update(&buf[..n]);
         got += n as u64;
         if let Some(total) = total {
             let percent = (got as f64 / total as f64 * 100.0).min(100.0) as f32;
@@ -1514,6 +1545,13 @@ fn fetch_to_file(
         if got != total {
             return Err(format!("下载不完整（{got}/{total} 字节）"));
         }
+    }
+    let digest = format!("{:x}", hasher.finalize());
+    if !expected
+        .iter()
+        .any(|hash| hash.eq_ignore_ascii_case(&digest))
+    {
+        return Err(format!("文件校验失败（sha256 {digest}），已丢弃，未执行"));
     }
     Ok(())
 }
@@ -1578,6 +1616,57 @@ mod tests {
         assert!(memory_short(Some(16.0), Some(8 << 30), "zh")
             .unwrap()
             .contains("内存"));
+    }
+
+    #[test]
+    fn portable_git_hashes_are_sha256() {
+        for (n, hash) in PORTABLE_GIT_SHA256 {
+            assert_eq!(hash.len(), 64, "asset {n}");
+            assert!(
+                hash.chars()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                "asset {n} hash should be lowercase hex"
+            );
+        }
+    }
+
+    #[test]
+    fn a_download_must_match_the_pinned_hash() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let body = b"portable git bytes".to_vec();
+        let right = vec![format!("{:x}", Sha256::digest(&body))];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+                stream.write_all(&body).unwrap();
+            }
+        });
+
+        let jobs = Arc::new(Mutex::new(HashMap::new()));
+        let dir = std::env::temp_dir().join(format!("laverock-fetch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("archive.bin");
+        let url = format!("http://{addr}/PortableGit.exe");
+
+        let wrong = vec!["0".repeat(64)];
+        let error = fetch_to_file(&url, &dest, &jobs, "test", None, &wrong).unwrap_err();
+        assert!(error.contains("校验失败"), "{error}");
+
+        fetch_to_file(&url, &dest, &jobs, "test", None, &right).expect("matching hash");
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
