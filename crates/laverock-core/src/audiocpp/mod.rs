@@ -18,6 +18,7 @@
 //! flags and resident options live in `families/<family>.rs`.
 
 use crate::i18n::{self, Key};
+use crate::process::{wait_controlled, Ended};
 use crate::{
     decode_wav, decode_wav_channels, encode_wav, hide_console, trim_reference, Audio,
     AudioCppManifest, AudioCppTaskManifest, ConvertRequest, CoreError, Manifest, ModelSpec,
@@ -776,7 +777,14 @@ impl SpeechEngine for AudioCppEngine {
             buf
         });
 
-        let status = child.wait().map_err(CoreError::from)?;
+        let status = match wait_controlled(&mut child, &req.control).map_err(CoreError::from)? {
+            Ended::Exited(status) => status,
+            stopped => {
+                return Err(stopped
+                    .stopped(self.family.label())
+                    .expect("a killed child has an error"));
+            }
+        };
         let stdout_lines = stdout_handle.join().unwrap_or_default();
         let stderr_bytes = stderr_handle.join().unwrap_or_default();
 
@@ -868,6 +876,9 @@ impl SpeechEngine for AudioCppEngine {
             reference,
             options,
             req.progress.as_ref(),
+            // Conversion requests carry no job handle; the default
+            // timeout still stops a hung runtime.
+            &crate::RunControl::default(),
         )
     }
 }
@@ -946,7 +957,14 @@ impl AudioCppEngine {
         let options = spec.resolve(&req.params)?;
         let reference = (!req.prompt_samples.is_empty())
             .then_some((req.prompt_samples.as_slice(), req.prompt_sr));
-        self.run_generic(&req.text, None, reference, options, req.progress.as_ref())
+        self.run_generic(
+            &req.text,
+            None,
+            reference,
+            options,
+            req.progress.as_ref(),
+            &req.control,
+        )
     }
 
     /// Run one generic audio.cpp task, resident server first and the CLI
@@ -958,6 +976,7 @@ impl AudioCppEngine {
         reference: Option<(&[f32], i32)>,
         options: BTreeMap<String, Value>,
         progress: Option<&ProgressSink>,
+        control: &crate::RunControl,
     ) -> Result<Audio> {
         let _guard = self.run_lock.lock().expect("audiocpp run lock");
 
@@ -1022,12 +1041,14 @@ impl AudioCppEngine {
                 &options,
                 &out_wav,
                 progress,
+                control,
             )?
         };
         let _ = std::fs::remove_dir_all(&tmp);
         Ok(audio)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_generic_cli(
         &self,
         text: &str,
@@ -1036,6 +1057,7 @@ impl AudioCppEngine {
         options: &BTreeMap<String, Value>,
         out_wav: &Path,
         progress: Option<&ProgressSink>,
+        control: &crate::RunControl,
     ) -> Result<Audio> {
         let mut cmd = Command::new(&self.binary);
         cmd.arg("--task")
@@ -1102,7 +1124,14 @@ impl AudioCppEngine {
             buf
         });
 
-        let status = child.wait().map_err(CoreError::from)?;
+        let status = match wait_controlled(&mut child, control).map_err(CoreError::from)? {
+            Ended::Exited(status) => status,
+            stopped => {
+                return Err(stopped
+                    .stopped(&self.name)
+                    .expect("a killed child has an error"));
+            }
+        };
         let stdout_lines = stdout_handle.join().unwrap_or_default();
         let stderr_bytes = stderr_handle.join().unwrap_or_default();
         if !status.success() {
@@ -1220,17 +1249,7 @@ fn resolve_server_backend(bin: &Path, backend: &str) -> String {
     if backend != "best" {
         return backend.to_string();
     }
-    let mut probe = Command::new(bin);
-    probe.arg("--version");
-    hide_console(&mut probe);
-    let output = probe.output();
-    let text = output
-        .map(|o| {
-            let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
-            text.push_str(&String::from_utf8_lossy(&o.stderr));
-            text
-        })
-        .unwrap_or_default();
+    let text = probe_version(bin);
     let available: Vec<String> = text
         .lines()
         .find_map(|line| line.trim().strip_prefix("backends:"))
@@ -1247,6 +1266,41 @@ fn resolve_server_backend(bin: &Path, backend: &str) -> String {
     } else {
         "cpu".to_string()
     }
+}
+
+/// `--version` output of the runner. Bounded: a broken binary must not
+/// block the first request forever.
+fn probe_version(bin: &Path) -> String {
+    let mut cmd = Command::new(bin);
+    cmd.arg("--version")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_console(&mut cmd);
+    let Ok(mut child) = cmd.spawn() else {
+        return String::new();
+    };
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        stdout.read_to_end(&mut buf).ok();
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        stderr.read_to_end(&mut buf).ok();
+        buf
+    });
+    let control = crate::RunControl {
+        cancel: None,
+        timeout: Some(Duration::from_secs(10)),
+    };
+    let _ = wait_controlled(&mut child, &control);
+    let mut text = String::from_utf8_lossy(&stdout_handle.join().unwrap_or_default()).into_owned();
+    text.push_str(&String::from_utf8_lossy(
+        &stderr_handle.join().unwrap_or_default(),
+    ));
+    text
 }
 
 impl AudioCppEngine {
@@ -1739,6 +1793,7 @@ mod tests {
             progress: None,
             audio: None,
             segment_cache: None,
+            control: Default::default(),
         }
     }
 
@@ -2506,5 +2561,42 @@ mod tests {
         assert_eq!(models[0]["family"], "seed_vc");
         assert_eq!(models[0]["task"], "vc");
         assert_eq!(engine.resident_id(&engine.task), "laverock-vc");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_hung_runner_times_out_and_leaves_the_engine_usable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = args_dir("timeout");
+        let engine = fixture(&dir, "dots");
+        // A runtime that hangs, as a deadlocked ggml backend would.
+        let script = dir.join("fake_cli.sh");
+        std::fs::write(&script, "#!/usr/bin/env bash\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut req = request(&[]);
+        req.control = crate::RunControl {
+            cancel: None,
+            timeout: Some(std::time::Duration::from_millis(300)),
+        };
+        let err = engine
+            .synthesize(&req)
+            .expect_err("a hung runner must not block the call forever");
+        assert!(err.to_string().contains("timed out"), "{err}");
+
+        // The run lock was released with the error, so the next call runs.
+        std::fs::write(
+            &script,
+            "#!/usr/bin/env bash\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  \
+             [ \"$1\" = \"--out\" ] && out=$2\n  shift\ndone\n\
+             cp \"$(dirname \"$0\")/fx.wav\" \"$out\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let audio = engine
+            .synthesize(&request(&[]))
+            .expect("engine still works");
+        assert_eq!(audio.sample_rate, 24_000);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

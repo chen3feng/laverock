@@ -772,6 +772,7 @@ pub fn synthesize_segment(
     base_params: &std::collections::BTreeMap<String, serde_json::Value>,
     input: SegmentInput<'_>,
     voices: &mut HashMap<String, Voice>,
+    control: &laverock_core::RunControl,
 ) -> Result<Audio> {
     let voice_id = if input.voice_id.trim().is_empty() {
         default_voice.trim().to_string()
@@ -812,6 +813,7 @@ pub fn synthesize_segment(
         progress: None,
         audio: None,
         segment_cache: None,
+        control: control.clone(),
     };
     let audio = manager.synthesize(engine_id, &request)?;
     let mut audio = Audio::mono(audio.samples, audio.sample_rate);
@@ -971,7 +973,7 @@ pub fn synthesize(
     force: bool,
     progress: &dyn Fn(usize, usize),
     segment_done: &dyn Fn(&str, f32),
-    cancelled: &dyn Fn() -> bool,
+    control: &laverock_core::RunControl,
 ) -> Result<usize> {
     let engine_id = book.engine_id.trim().to_string();
     if engine_id.is_empty() {
@@ -1005,7 +1007,7 @@ pub fn synthesize(
     let mut done = 0;
 
     for (step, (chapter, segment_index)) in targets.into_iter().enumerate() {
-        if cancelled() {
+        if control.cancelled() {
             break;
         }
         progress(step, total);
@@ -1031,6 +1033,7 @@ pub fn synthesize(
                     gain_db: segment.gain_db,
                 },
                 &mut voices,
+                control,
             ) {
                 Ok(audio) => audio,
                 Err(e) => {

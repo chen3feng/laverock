@@ -352,7 +352,6 @@ async fn synthesize_book(
             worker.emit("stage", serde_json::json!({ "message": message }));
             worker.set_progress(value, Some(&message));
         };
-        let cancelled = || worker.is_cancelled();
         let segment_done = |id: &str, duration: f32| {
             worker.emit(
                 "segment",
@@ -363,6 +362,11 @@ async fn synthesize_book(
                     "status": "done",
                 }),
             );
+        };
+        let cancel_job = worker.clone();
+        let control = laverock_core::RunControl {
+            cancel: Some(std::sync::Arc::new(move || cancel_job.is_cancelled())),
+            ..Default::default()
         };
         match audiobooks::synthesize(
             &store,
@@ -375,7 +379,7 @@ async fn synthesize_book(
             force,
             &report,
             &segment_done,
-            &cancelled,
+            &control,
         ) {
             Ok(count) if worker.is_cancelled() => worker.finish_cancelled(count as u32),
             Ok(count) => worker.finish(count as u32),
@@ -731,6 +735,7 @@ async fn preview_segment(
                 gain_db: body.gain_db,
             },
             &mut voices,
+            &laverock_core::RunControl::default(),
         )
     })
     .await

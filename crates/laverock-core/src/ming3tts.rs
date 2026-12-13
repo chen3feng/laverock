@@ -13,6 +13,7 @@
 //!   ip            task IP (built-in preset voices, no reference needed)
 
 use crate::i18n::{self, Key};
+use crate::process::{wait_controlled, Ended};
 use crate::{
     decode_wav, encode_wav, hide_console, Audio, CoreError, Manifest, ProgressEvent, Result,
     SpeechEngine, SynthRequest,
@@ -249,7 +250,14 @@ impl SpeechEngine for Ming3TtsEngine {
             buf
         });
 
-        let status = child.wait().map_err(CoreError::from)?;
+        let status = match wait_controlled(&mut child, &req.control).map_err(CoreError::from)? {
+            Ended::Exited(status) => status,
+            stopped => {
+                return Err(stopped
+                    .stopped(&self.name)
+                    .expect("a killed child has an error"));
+            }
+        };
         let stdout_lines = stdout_handle.join().unwrap_or_default();
         let stderr_bytes = stderr_handle.join().unwrap_or_default();
 
