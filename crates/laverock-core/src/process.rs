@@ -4,7 +4,7 @@ use crate::CoreError;
 use std::{
     io,
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -90,6 +90,39 @@ impl Ended {
     }
 }
 
+/// Kill `child` and every process it started.
+///
+/// A cancelled installer is usually a shell whose `curl` or `python`
+/// children would otherwise keep downloading. On Windows `taskkill /T`
+/// walks the process tree. On Unix the group kill reaches the children of
+/// a child spawned with `CommandExt::process_group(0)`; for children that
+/// were not made group leaders only the direct kill applies.
+pub fn kill_tree(child: &mut Child) {
+    let pid = child.id();
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        hide_console(&mut cmd);
+        let _ = cmd.status();
+    }
+    #[cfg(unix)]
+    {
+        // A process group id is the pid of its leader, so `-pid` can only
+        // name this child's group.
+        let _ = Command::new("kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+}
+
 /// Wait for `child`, killing it when the request is cancelled or runs past
 /// its timeout. The caller must take the pipes it wants to drain first, so
 /// reader threads see EOF once the process is gone.
@@ -100,13 +133,13 @@ pub fn wait_controlled(child: &mut Child, control: &RunControl) -> io::Result<En
             return Ok(Ended::Exited(status));
         }
         if control.cancelled() {
-            let _ = child.kill();
+            kill_tree(child);
             let _ = child.wait();
             return Ok(Ended::Cancelled);
         }
         if let Some(limit) = control.timeout {
             if started.elapsed() >= limit {
-                let _ = child.kill();
+                kill_tree(child);
                 let _ = child.wait();
                 return Ok(Ended::TimedOut(limit));
             }

@@ -14,7 +14,8 @@ use crate::{
 };
 use laverock_core::i18n::{self, Key};
 use laverock_core::{
-    hide_console, CoreError, EngineInfo, EngineManager, License, Localized, Result, TaskKind,
+    hide_console, wait_controlled, CoreError, Ended, EngineInfo, EngineManager, License, Localized,
+    Result, RunControl, TaskKind,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -23,7 +24,10 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, RwLock,
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -96,6 +100,9 @@ enum JobStatus {
     Running,
     Done,
     Failed,
+    /// The user cancelled the install; the script and its children were
+    /// stopped and the partial download is left for a later retry.
+    Cancelled,
 }
 
 #[derive(Debug, Clone)]
@@ -108,6 +115,9 @@ struct Job {
     stage: Option<String>,
     /// 0-100 from the script or a progress meter; `None` = indeterminate.
     progress: Option<f32>,
+    /// Set by [`ModelService::cancel`]; the install thread checks it while
+    /// waiting for its turn and while the script runs.
+    cancel: Arc<AtomicBool>,
 }
 
 impl Job {
@@ -119,6 +129,7 @@ impl Job {
             log: String::new(),
             stage: Some("stage_waiting".to_string()),
             progress: None,
+            cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -469,7 +480,7 @@ impl ModelService {
             }
         }
 
-        {
+        let cancel = {
             let mut jobs = self.jobs.lock().expect("jobs lock poisoned");
             if jobs
                 .get(&entry.id)
@@ -480,7 +491,10 @@ impl ModelService {
                 )));
             }
             jobs.insert(entry.id.clone(), Job::running());
-        }
+            jobs.get(&entry.id)
+                .map(|job| job.cancel.clone())
+                .expect("job was just inserted")
+        };
 
         let jobs = self.jobs.clone();
         let settings = self.settings.clone();
@@ -512,11 +526,29 @@ impl ModelService {
                     settings,
                     manager,
                     install_lock,
+                    cancel,
                 );
             })
             .map_err(|e| CoreError::Synth(format!("无法启动下载线程：{e}")))?;
 
         Ok(())
+    }
+
+    /// Ask a running install to stop. The install thread kills the script
+    /// and its children as soon as it notices; the job then ends as
+    /// `cancelled`. Returns whether an install was running.
+    pub fn cancel(&self, id: &str) -> Result<bool> {
+        let jobs = self.jobs.lock().expect("jobs lock poisoned");
+        match jobs.get(id) {
+            Some(job) if job.status == JobStatus::Running => {
+                job.cancel.store(true, Ordering::SeqCst);
+                Ok(true)
+            }
+            Some(_) => Ok(false),
+            None => Err(CoreError::UserError(
+                i18n::Message::new(Key::UnknownModel).arg("model", id),
+            )),
+        }
     }
 
     /// Delete an installed model. The engine is unloaded first, because a
@@ -649,6 +681,75 @@ impl JobView {
     }
 }
 
+/// Windows: a job object holding every process the installer starts.
+///
+/// MSYS children are often recorded with a short-lived fork helper as
+/// their Windows parent, so they fall outside the `taskkill /T` tree even
+/// though they are descendants of the script. Assigning the script to a
+/// job catches all of them, and closing the handle kills whatever is left
+/// (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) — including a `curl` that would
+/// otherwise keep writing into a pipe the server is draining.
+#[cfg(windows)]
+struct InstallJob(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl InstallJob {
+    fn create() -> Option<Self> {
+        use windows_sys::Win32::{
+            Foundation::CloseHandle,
+            System::JobObjects::{
+                CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            },
+        };
+        unsafe {
+            let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if handle.is_null() {
+                return None;
+            }
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>();
+            let ok = SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const core::ffi::c_void,
+                size as u32,
+            );
+            if ok == 0 {
+                CloseHandle(handle);
+                return None;
+            }
+            Some(Self(handle))
+        }
+    }
+
+    fn assign(&self, pid: u32) {
+        use windows_sys::Win32::{
+            Foundation::CloseHandle,
+            System::{
+                JobObjects::AssignProcessToJobObject,
+                Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE},
+            },
+        };
+        unsafe {
+            let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+            if process.is_null() {
+                return;
+            }
+            let _ = AssignProcessToJobObject(self.0, process);
+            CloseHandle(process);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for InstallJob {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_install(
     entry: CatalogEntry,
@@ -660,23 +761,41 @@ fn run_install(
     settings: Arc<SettingsStore>,
     manager: Arc<EngineManager>,
     install_lock: Arc<Mutex<()>>,
+    cancel: Arc<AtomicBool>,
 ) {
-    // Show why a queued install has not started yet, then wait for the
-    // script that shares this weights/venv directory to finish.
-    if matches!(
-        install_lock.try_lock(),
-        Err(std::sync::TryLockError::WouldBlock)
-    ) {
-        set_progress(
-            &jobs,
-            &entry.id,
-            Some(Key::StageWaitingOther.id().to_string()),
-            None,
-        );
-    }
-    let _guard = install_lock
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Queue behind the installer that shares this weights/venv directory,
+    // but keep watching the cancel flag: a queued install must be
+    // cancellable without waiting for the one ahead of it.
+    let _guard = {
+        let mut announced = false;
+        loop {
+            match install_lock.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if !announced {
+                        set_progress(
+                            &jobs,
+                            &entry.id,
+                            Some(Key::StageWaitingOther.id().to_string()),
+                            None,
+                        );
+                        announced = true;
+                    }
+                    if cancel.load(Ordering::SeqCst) {
+                        finish(
+                            &jobs,
+                            &entry.id,
+                            JobStatus::Cancelled,
+                            "\n安装已取消。\n".into(),
+                        );
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+    };
 
     let settings = settings.get();
     let system_proxy = match settings.proxy_mode {
@@ -762,6 +881,17 @@ fn run_install(
         );
     }
 
+    #[cfg(unix)]
+    {
+        // A process group of its own lets cancellation reach curl and the
+        // other children the script started.
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    #[cfg(windows)]
+    let install_job = InstallJob::create();
+
     hide_console(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
@@ -781,6 +911,13 @@ fn run_install(
         }
     };
 
+    // Join the job before the script can start more processes, so nothing
+    // it spawns escapes a later cancellation.
+    #[cfg(windows)]
+    if let Some(job) = install_job.as_ref() {
+        job.assign(child.id());
+    }
+
     let mut pipes: Vec<Box<dyn Read + Send>> = Vec::new();
     if let Some(stdout) = child.stdout.take() {
         pipes.push(Box::new(stdout));
@@ -796,13 +933,39 @@ fn run_install(
         readers.push(std::thread::spawn(move || pump_pipe(pipe, &jobs, &id)));
     }
 
-    let status = child.wait();
+    let check: laverock_core::CancelCheck = {
+        let cancel = cancel.clone();
+        Arc::new(move || cancel.load(Ordering::SeqCst))
+    };
+    let control = RunControl {
+        cancel: Some(check),
+        // A multi-gigabyte download over a slow line may legitimately take
+        // hours; the scripts' curl stall timeout catches a hung connection.
+        timeout: None,
+    };
+    let status = wait_controlled(&mut child, &control);
+    // Closing the job kills any process the tree kill could not see and
+    // closes their inherited pipe handles, so the readers reach EOF.
+    #[cfg(windows)]
+    drop(install_job);
     for reader in readers {
         let _ = reader.join();
     }
 
     match status {
-        Ok(status) if status.success() => {
+        Ok(Ended::Cancelled) => finish(
+            &jobs,
+            &entry.id,
+            JobStatus::Cancelled,
+            "\n安装已取消，未完成的下载会在下次安装时续传。\n".into(),
+        ),
+        Ok(Ended::TimedOut(_)) => finish(
+            &jobs,
+            &entry.id,
+            JobStatus::Failed,
+            "\n安装超时，已停止下载。\n".into(),
+        ),
+        Ok(Ended::Exited(status)) if status.success() => {
             set_progress(&jobs, &entry.id, Some("安装完成".to_string()), Some(100.0));
             append_log(&jobs, &entry.id, "\n安装完成。\n");
             match manager.reload() {
@@ -819,7 +982,7 @@ fn run_install(
             }
             finish(&jobs, &entry.id, JobStatus::Done, String::new());
         }
-        Ok(status) => finish(
+        Ok(Ended::Exited(status)) => finish(
             &jobs,
             &entry.id,
             JobStatus::Failed,
@@ -1906,6 +2069,7 @@ mod tests {
             settings,
             manager,
             Arc::new(Mutex::new(())),
+            Arc::new(AtomicBool::new(false)),
         );
 
         let jobs = jobs.lock().unwrap();
@@ -1914,6 +2078,96 @@ mod tests {
         assert!(job.log.contains("downloading"));
         assert!(job.finished_at.is_some());
         assert!(models.join("fake/engine.json").is_file());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // Cancelling must stop the script *and* the children it started, or a
+    // curl would keep downloading after the user asked it to stop.
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_install_stops_the_script_and_its_children() {
+        let base = std::env::temp_dir().join(format!(
+            "laverock-cancel-test-{}-{}",
+            std::process::id(),
+            now_secs()
+        ));
+        let models = base.join("models");
+        let scripts = base.join("scripts");
+        std::fs::create_dir_all(models.join("fake")).unwrap();
+        std::fs::create_dir_all(&scripts).unwrap();
+
+        // The background job would prove a surviving tree by writing a
+        // marker after three seconds; the foreground `sleep` keeps the
+        // script alive so cancellation has something to kill.
+        let script = scripts.join("slow.sh");
+        std::fs::write(
+            &script,
+            "#!/usr/bin/env bash\n\
+             ( sleep 3; echo alive > \"$LAVEROCK_MODELS_DIR/fake/late\" ) &\n\
+             sleep 30\n",
+        )
+        .unwrap();
+
+        let settings = Arc::new(SettingsStore::open(&base).unwrap());
+        let manager = Arc::new(EngineManager::open(&models).unwrap());
+        let jobs: Arc<Mutex<HashMap<String, Job>>> = Arc::new(Mutex::new(HashMap::new()));
+        jobs.lock()
+            .unwrap()
+            .insert("fake".to_string(), Job::running());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        let entry = CatalogEntry {
+            id: "fake".to_string(),
+            dir: "fake".to_string(),
+            name: "Fake".to_string(),
+            description: Localized::Translations {
+                en: Some("English note".into()),
+                zh: Some("中文说明".into()),
+            },
+            size: String::new(),
+            languages: Vec::new(),
+            capabilities: Vec::new(),
+            license: None,
+            min_memory_gb: None,
+            task: None,
+            script: "slow.sh".to_string(),
+            env: BTreeMap::new(),
+            note: None,
+            unsupported_on: Vec::new(),
+            marker: None,
+        };
+        let cancel_for_thread = cancel.clone();
+        let jobs_for_thread = jobs.clone();
+        let thread = std::thread::spawn(move || {
+            run_install(
+                entry,
+                script,
+                scripts,
+                models.clone(),
+                None,
+                jobs_for_thread,
+                settings,
+                manager,
+                Arc::new(Mutex::new(())),
+                cancel_for_thread,
+            );
+        });
+
+        std::thread::sleep(Duration::from_millis(500));
+        cancel.store(true, Ordering::SeqCst);
+        thread.join().unwrap();
+
+        {
+            let jobs = jobs.lock().unwrap();
+            let job = jobs.get("fake").unwrap();
+            assert_eq!(job.status, JobStatus::Cancelled);
+            assert!(job.finished_at.is_some());
+        }
+        // If the group kill had missed the background job, it would write
+        // the marker three seconds after it started.
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(!base.join("models/fake/late").exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }

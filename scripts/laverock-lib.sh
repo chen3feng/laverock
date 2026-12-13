@@ -77,8 +77,9 @@ lv_filesize() {
 }
 
 # lv_content_length <url>: final Content-Length after redirects, 0 on failure.
+# Bounded: a hung connection must not stall an install before it starts.
 lv_content_length() {
-  curl -sIL "$1" | tr -d '\r' | awk '
+  curl -sIL --connect-timeout 15 --max-time 60 "$1" | tr -d '\r' | awk '
     tolower($1) == "content-length:" { v = $2 }
     END { printf "%d", v + 0 }'
 }
@@ -912,6 +913,11 @@ lv_extract_tarball() {
 # curl with the progress meter silenced; a background watcher reports the
 # growing file size against the server-advertised length. resume=1 (the
 # default) appends to a partial file, 0 starts over.
+#
+# curl gives up on a connection that stalls (`--speed-limit`/`--speed-time`)
+# and its exit status is authoritative: with no Content-Length to compare
+# against, a non-empty file is only accepted when curl reported success,
+# because a transfer cut short by the network also leaves bytes behind.
 lv_download() {
   local url="$1" dest="$2" resume="${3:-1}"
   local total have
@@ -928,7 +934,9 @@ lv_download() {
     if [ "${total:-0}" -gt 0 ] && [ "$have" -ge "$total" ]; then
       return 0
     fi
-    local args=(-sSL --fail --retry 3 --retry-delay 2 -o "$dest")
+    local args=(-sSL --fail --retry 3 --retry-delay 2
+      --connect-timeout 15 --speed-limit 1024 --speed-time 60
+      -o "$dest")
     if [ "$resume" = "1" ] && [ "$have" -gt 0 ]; then
       args+=(-C -)
     fi
@@ -944,19 +952,30 @@ lv_download() {
         lv_stage_key stage_download_size "name=$(basename "$dest")" "size=$(awk -v s="$size" 'BEGIN { printf "%.0f MB", s / 1048576 }')"
       fi
     done
-    wait "$cpid" || true
+    local status=0
+    wait "$cpid" || status=$?
 
     have="$(lv_filesize "$dest")"
     if [ "${total:-0}" -le 0 ]; then
-      [ "$have" -gt 0 ] && return 0
-    elif [ "$have" -ge "$total" ]; then
+      if [ "$status" -eq 0 ] && [ "$have" -gt 0 ]; then
+        return 0
+      fi
+    elif [ "$status" -eq 0 ] && [ "$have" -ge "$total" ]; then
       return 0
     fi
     attempt=$((attempt + 1))
     if [ "$attempt" -ge 3 ]; then
-      echo "download incomplete after $attempt attempts: $url ($have of $total bytes)" >&2
+      if [ "${total:-0}" -gt 0 ]; then
+        echo "download incomplete after $attempt attempts: $url ($have of $total bytes)" >&2
+      else
+        echo "download failed after $attempt attempts (curl exit $status): $url" >&2
+      fi
       return 1
     fi
-    echo "download stopped at $have of $total bytes; resuming" >&2
+    if [ "${total:-0}" -gt 0 ]; then
+      echo "download stopped at $have of $total bytes; resuming" >&2
+    else
+      echo "download failed (curl exit $status); retrying" >&2
+    fi
   done
 }
