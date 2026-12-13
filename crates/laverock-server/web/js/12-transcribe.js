@@ -123,6 +123,10 @@ asrCapture.onProgress = (segment) => {
   showTranscribeResult(segmentsText(transcribeSegments), 'streaming');
 };
 
+// A different clip invalidates the previous one's cues and text; the
+// capture widget also drops the old clip's in-flight transcription.
+asrCapture.onChange = forgetTranscribeResult;
+
 asrCapture.onTranscribed = (text, transcript) => {
   transcribeLive = false;
   transcribeLiveText = '';
@@ -308,9 +312,8 @@ function renderTranscribeActions() {
 }
 
 // Hide the result card and forget everything shown in it; history keeps
-// its copy, so the recent list below is untouched. The selected clip is
-// dropped too, leaving the page ready for a new recording or file.
-function clearTranscribeResult() {
+// its copy, so the recent list below is untouched.
+function forgetTranscribeResult() {
   transcribeSegments = [];
   transcribeHistoryId = null;
   transcribeHasCues = false;
@@ -319,7 +322,6 @@ function clearTranscribeResult() {
   transcribeLiveText = '';
   transcribePlainText = '';
   transcribeFormat = 'txt';
-  asrCapture.clear();
   const area = $('transcribeText');
   area.value = '';
   area.readOnly = false;
@@ -328,6 +330,13 @@ function clearTranscribeResult() {
   $('transcribeResultMeta').innerHTML = '';
   $('transcribeActions').innerHTML = '';
   $('transcribeResultCard').hidden = true;
+}
+
+// Like forget, and drop the selected clip too, leaving the page ready for
+// a new recording or file.
+function clearTranscribeResult() {
+  forgetTranscribeResult();
+  asrCapture.clear();
 }
 
 async function openTranscribeEntry(h, button) {
