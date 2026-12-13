@@ -20,38 +20,68 @@ use std::{
     fmt::Write as _,
     fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
-    time::{Duration, SystemTime},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-/// Pieces left by an abandoned run are kept this long, then pruned at
-/// startup. Long enough for a crash or a machine restart, short enough that
-/// forgotten runs do not accumulate.
+/// Pieces left by an abandoned run are kept this long, then pruned. Long
+/// enough for a crash or a machine restart, short enough that forgotten runs
+/// do not accumulate.
 const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Hard cap on the whole cache. Oldest directories go first.
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
+/// How often a running process re-checks retention and the size cap.
+const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// Bump when the on-disk piece format or the key composition changes.
 const VERSION: &str = "v1";
 
 /// Owns the cache root and hands out one handle per request.
 pub struct SegmentCacheStore {
     root: PathBuf,
+    /// Epoch seconds of the last sweep, so each request does not rescan and
+    /// re-encode sizes of the whole cache.
+    last_sweep: AtomicU64,
 }
 
 impl SegmentCacheStore {
     pub fn open(data_dir: &Path) -> io::Result<Self> {
         let root = data_dir.join("synth-cache");
         fs::create_dir_all(&root)?;
-        prune(&root);
-        Ok(Self { root })
+        prune(&root, retention_cutoff(), MAX_BYTES);
+        Ok(Self {
+            root,
+            last_sweep: AtomicU64::new(epoch_secs()),
+        })
     }
 
     /// Cache handle for one request. The directory is created when the
     /// first piece is stored, not here.
     pub fn begin(&self, key: &str) -> Arc<DiskSegmentCache> {
+        self.sweep();
         Arc::new(DiskSegmentCache {
             dir: self.root.join(key),
         })
+    }
+
+    /// Enforce the retention window and size cap on the filesystem. Runs at
+    /// most once per [`SWEEP_INTERVAL`]; callers may invoke it freely.
+    pub fn sweep(&self) {
+        let now = epoch_secs();
+        let last = self.last_sweep.load(Ordering::Relaxed);
+        if now.saturating_sub(last) < SWEEP_INTERVAL.as_secs() {
+            return;
+        }
+        if self
+            .last_sweep
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        prune(&self.root, retention_cutoff(), MAX_BYTES);
     }
 }
 
@@ -185,12 +215,26 @@ fn nanos() -> u128 {
         .unwrap_or(0)
 }
 
-/// Drop expired directories, then the oldest ones while over the size cap.
-fn prune(root: &Path) {
+fn epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Directories last modified before this instant are expired.
+fn retention_cutoff() -> SystemTime {
+    SystemTime::now()
+        .checked_sub(RETENTION)
+        .unwrap_or(UNIX_EPOCH)
+}
+
+/// Drop directories older than `older_than`, then the oldest ones while the
+/// cache is over `max_bytes`.
+fn prune(root: &Path, older_than: SystemTime, max_bytes: u64) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
-    let now = SystemTime::now();
     let mut dirs: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
@@ -198,20 +242,20 @@ fn prune(root: &Path) {
         if !meta.is_dir() {
             continue;
         }
-        let modified = meta.modified().unwrap_or(now);
-        if now.duration_since(modified).unwrap_or_default() > RETENTION {
+        let modified = meta.modified().unwrap_or(SystemTime::now());
+        if modified < older_than {
             let _ = fs::remove_dir_all(&path);
             continue;
         }
         dirs.push((modified, dir_size(&path), path));
     }
     let mut total: u64 = dirs.iter().map(|(_, size, _)| *size).sum();
-    if total <= MAX_BYTES {
+    if total <= max_bytes {
         return;
     }
     dirs.sort_by_key(|(modified, _, _)| *modified);
     for (_, size, path) in dirs {
-        if total <= MAX_BYTES {
+        if total <= max_bytes {
             break;
         }
         if fs::remove_dir_all(&path).is_ok() {
@@ -300,6 +344,45 @@ mod tests {
         fs::write(cache.piece_path(0), b"not a wav").unwrap();
 
         assert!(cache.get(0).is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn cache_dir(root: &Path, name: &str, bytes: &[u8]) {
+        let path = root.join(name);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("000000.wav"), bytes).unwrap();
+    }
+
+    fn remaining(root: &Path) -> Vec<PathBuf> {
+        fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect()
+    }
+
+    #[test]
+    fn pruning_drops_expired_dirs_and_enforces_the_cap() {
+        let (_, dir) = store("prune");
+        let root = dir.join("synth-cache");
+
+        for name in ["a", "b", "c"] {
+            cache_dir(&root, name, &[0; 10]);
+        }
+        // A cutoff in the future makes every directory expired.
+        prune(&root, SystemTime::now() + Duration::from_secs(1), MAX_BYTES);
+        assert!(remaining(&root).is_empty());
+
+        for name in ["a", "b", "c"] {
+            cache_dir(&root, name, &[0; 10]);
+        }
+        // Nothing is expired here, so only the cap may remove directories:
+        // three 10-byte dirs must shrink to one to fit under 15 bytes.
+        prune(&root, UNIX_EPOCH, 15);
+        let left = remaining(&root);
+        assert_eq!(left.len(), 1);
+        assert!(dir_size(&left[0]) <= 15);
+
         let _ = fs::remove_dir_all(dir);
     }
 

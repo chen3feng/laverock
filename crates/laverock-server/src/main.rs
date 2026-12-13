@@ -55,7 +55,7 @@ use presets::PresetStore;
 use profiles::ProfileStore;
 use remote::{LanCmd, RemoteState};
 use settings::SettingsStore;
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 /// tracing emits ANSI color codes by default, but the legacy Windows console
 /// (conhost) keeps virtual-terminal processing off, so they show up as raw
@@ -184,6 +184,11 @@ async fn main() {
 
     let (lan_tx, lan_rx) = tokio::sync::mpsc::channel(8);
     let boot_lan = lan_tx.clone();
+    // Retention is promised for the whole process lifetime, not only at
+    // startup: a sidecar left running for weeks must still drop old job
+    // artifacts and keep the segment cache under its cap.
+    let maintenance_jobs = jobs.clone();
+    let maintenance_cache = synth_cache.clone();
     let state = AppState {
         manager,
         profiles,
@@ -204,6 +209,18 @@ async fn main() {
     };
 
     let app = routes::router(state);
+
+    let maintenance = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The first tick is immediate; the stores swept at startup already.
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            maintenance_jobs.sweep();
+            maintenance_cache.sweep();
+        }
+    });
 
     // The supervisor owns the router so the LAN listener can be started
     // and stopped at runtime.
@@ -245,5 +262,6 @@ async fn main() {
     .await
     .expect("server error");
 
+    maintenance.abort();
     lan_supervisor.abort();
 }
