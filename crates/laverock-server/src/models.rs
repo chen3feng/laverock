@@ -1441,7 +1441,7 @@ fn download_portable_git(
 /// Normalize a proxy address for `ureq`. A bare `host:port` is an HTTP
 /// proxy; `socks5h://` means SOCKS5 with remote DNS, which ureq spells
 /// `socks5://` (it always sends the hostname to the proxy).
-fn normalize_proxy(proxy: &str) -> String {
+pub(crate) fn normalize_proxy(proxy: &str) -> String {
     let proxy = proxy.trim();
     match proxy.find("://") {
         Some(end) => {

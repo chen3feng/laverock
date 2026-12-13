@@ -49,30 +49,35 @@ pub struct UpdateStatus {
 
 struct Cache {
     channel: UpdateChannel,
+    proxy: Option<String>,
     at: Instant,
     status: UpdateStatus,
 }
 
 static CACHE: OnceLock<Mutex<Option<Cache>>> = OnceLock::new();
 
-pub fn check(channel: UpdateChannel) -> Result<UpdateStatus, String> {
+pub fn check(channel: UpdateChannel, proxy: Option<&str>) -> Result<UpdateStatus, String> {
     let cache = CACHE.get_or_init(|| Mutex::new(None));
     if let Some(cached) = cache.lock().expect("update cache lock").as_ref() {
-        if cached.channel == channel && cached.at.elapsed() < CACHE_TTL {
+        if cached.channel == channel
+            && cached.proxy.as_deref() == proxy
+            && cached.at.elapsed() < CACHE_TTL
+        {
             return Ok(cached.status.clone());
         }
     }
 
-    let status = fetch(channel)?;
+    let status = fetch(channel, proxy)?;
     *cache.lock().expect("update cache lock") = Some(Cache {
         channel,
+        proxy: proxy.map(str::to_string),
         at: Instant::now(),
         status: status.clone(),
     });
     Ok(status)
 }
 
-fn fetch(channel: UpdateChannel) -> Result<UpdateStatus, String> {
+fn fetch(channel: UpdateChannel, proxy: Option<&str>) -> Result<UpdateStatus, String> {
     let current = semver::Version::parse(env!("CARGO_PKG_VERSION"))
         .map_err(|e| format!("invalid server version: {e}"))?;
     let manifest_url = match channel {
@@ -84,7 +89,17 @@ fn fetch(channel: UpdateChannel) -> Result<UpdateStatus, String> {
         }
     };
 
-    let body = match ureq::get(&manifest_url).timeout(REQUEST_TIMEOUT).call() {
+    // Follow the same proxy as model downloads, so a network that only
+    // reaches the internet through it can still check for updates.
+    let mut builder = ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT);
+    if let Some(proxy) = proxy {
+        let proxy = crate::models::normalize_proxy(proxy);
+        builder =
+            builder.proxy(ureq::Proxy::new(&proxy).map_err(|e| format!("invalid proxy: {e}"))?);
+    }
+    let agent = builder.build();
+
+    let body = match agent.get(&manifest_url).call() {
         Ok(response) => response
             .into_string()
             .map_err(|e| format!("cannot read the update manifest: {e}"))?,
