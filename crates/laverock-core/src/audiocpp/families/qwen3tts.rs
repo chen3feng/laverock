@@ -238,6 +238,7 @@ mod tests {
             progress: None,
             audio: None,
             segment_cache: None,
+            control: Default::default(),
         }
     }
 

@@ -382,6 +382,7 @@ async fn synthesize(
             progress: None,
             audio: None,
             segment_cache: segment_cache.clone(),
+            control: Default::default(),
         };
         let history_engine = engine_id.clone();
         let original =
@@ -463,6 +464,7 @@ async fn synthesize(
                 progress: Some(sink.clone()),
                 audio: None,
                 segment_cache: segment_cache.clone(),
+                control: Default::default(),
             };
             match stream_take(&manager, &engine_id, &request, &tx) {
                 Ok(original) => match encode_effect_take(
@@ -520,6 +522,7 @@ async fn synthesize(
                 progress: Some(sink.clone()),
                 audio: None,
                 segment_cache: segment_cache.clone(),
+                control: Default::default(),
             };
             match manager.synthesize(&engine_id, &request) {
                 Ok(original) => match encode_effect_take(
@@ -966,6 +969,13 @@ fn start_job(
                 // them into real progress once engines report it.
                 ProgressEvent::Steps(_) => {}
             });
+            // The engine polls this while its subprocess runs, so a cancel
+            // stops a stuck runtime instead of waiting for the take.
+            let cancel_job = worker.clone();
+            let control = laverock_core::RunControl {
+                cancel: Some(Arc::new(move || cancel_job.is_cancelled())),
+                ..Default::default()
+            };
             let request = SynthRequest {
                 text: spoken_text.clone(),
                 prompt_text: prompt_text.clone(),
@@ -979,6 +989,7 @@ fn start_job(
                 progress: Some(sink),
                 audio: None,
                 segment_cache: segment_cache.clone(),
+                control,
             };
 
             let audio = match manager.synthesize(&engine_id, &request) {

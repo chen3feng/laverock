@@ -72,7 +72,7 @@ pub fn synthesize(
     project: &Project,
     only: &[String],
     progress: &dyn Fn(usize, usize),
-    cancelled: &dyn Fn() -> bool,
+    control: &laverock_core::RunControl,
 ) -> Result<usize> {
     let engine_id = project.engine_id.trim().to_string();
     if engine_id.is_empty() {
@@ -94,7 +94,7 @@ pub fn synthesize(
     let mut done = 0;
 
     for (step, index) in targets.into_iter().enumerate() {
-        if cancelled() {
+        if control.cancelled() {
             break;
         }
         progress(step, total);
@@ -113,6 +113,7 @@ pub fn synthesize(
             progress: None,
             audio: None,
             segment_cache: None,
+            control: control.clone(),
         };
         let Audio {
             samples,

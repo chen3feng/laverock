@@ -502,9 +502,13 @@ async fn synthesize_project(
             worker.emit("stage", serde_json::json!({ "message": message }));
             worker.set_progress(value, Some(&message));
         };
-        let cancelled = || worker.is_cancelled();
+        let cancel_job = worker.clone();
+        let control = laverock_core::RunControl {
+            cancel: Some(std::sync::Arc::new(move || cancel_job.is_cancelled())),
+            ..Default::default()
+        };
         match dubbing::synthesize(
-            &store, &manager, &profiles, &project, &only, &report, &cancelled,
+            &store, &manager, &profiles, &project, &only, &report, &control,
         ) {
             Ok(count) if worker.is_cancelled() => worker.finish_cancelled(count as u32),
             Ok(count) => worker.finish(count as u32),

@@ -15,6 +15,7 @@
 //! text (see [`MAX_CHUNK_CHARS`]), so the engine splits the text into
 //! sentence-sized pieces, synthesises each one and joins the results.
 
+use crate::process::{wait_controlled, Ended};
 use crate::{
     cap_silences, decode_wav, encode_wav, hide_console, resample_mono, segment::LongTextPolicy,
     trim_silence, Audio, CoreError, Manifest, Result, SpeechEngine, SynthRequest,
@@ -179,12 +180,17 @@ impl MossTtsEngine {
     /// Run one text piece, retrying when the runtime dies inside itself.
     /// `build` must produce a fresh command because `Command` is not
     /// cloneable and a retry needs a new process.
-    fn run_chunk<F>(&self, out_wav: &Path, build: F) -> Result<(Vec<f32>, i32)>
+    fn run_chunk<F>(
+        &self,
+        out_wav: &Path,
+        build: F,
+        control: &crate::RunControl,
+    ) -> Result<(Vec<f32>, i32)>
     where
         F: Fn() -> Command,
     {
         for attempt in 1..=CHUNK_ATTEMPTS {
-            match self.run_once(build(), out_wav) {
+            match self.run_once(build(), out_wav, control) {
                 Ok(samples) => return Ok(samples),
                 // The native runtime crashed inside ggml; a fresh process
                 // usually gets through.
@@ -204,6 +210,7 @@ impl MossTtsEngine {
         &self,
         mut cmd: Command,
         out_wav: &Path,
+        control: &crate::RunControl,
     ) -> std::result::Result<(Vec<f32>, i32), (bool, String)> {
         hide_console(&mut cmd);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -241,7 +248,19 @@ impl MossTtsEngine {
             buf
         });
 
-        let status = child.wait().map_err(|e| (false, e.to_string()))?;
+        let status = match wait_controlled(&mut child, control) {
+            Ok(Ended::Exited(status)) => status,
+            Ok(stopped) => {
+                return Err((
+                    false,
+                    stopped
+                        .stopped("MOSS-TTS")
+                        .map(|e| e.to_string())
+                        .unwrap_or_default(),
+                ));
+            }
+            Err(e) => return Err((false, e.to_string())),
+        };
         let stdout_tail = stdout_handle.join().unwrap_or_default();
         let stderr_bytes = stderr_handle.join().unwrap_or_default();
 
@@ -359,7 +378,7 @@ impl SpeechEngine for MossTtsEngine {
             cmd
         };
 
-        let (chunk_samples, rate) = self.run_chunk(&out_wav, build)?;
+        let (chunk_samples, rate) = self.run_chunk(&out_wav, build, &req.control)?;
         let rate = rate.max(1) as u32;
 
         // Collapse the delay-pattern model's leftover long pauses and

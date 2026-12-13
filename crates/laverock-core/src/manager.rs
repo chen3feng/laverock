@@ -124,6 +124,9 @@ pub struct SynthRequest {
     /// manager reuses pieces a cancelled or crashed run already produced
     /// and persists each new piece before streaming it.
     pub segment_cache: Option<Arc<dyn crate::segment::SegmentCache>>,
+    /// How the caller can stop this request: the job's cancel flag and the
+    /// subprocess timeout. Engines that spawn a child must honour it.
+    pub control: crate::RunControl,
 }
 
 impl std::fmt::Debug for SynthRequest {
@@ -141,6 +144,8 @@ impl std::fmt::Debug for SynthRequest {
             .field("progress", &self.progress.is_some())
             .field("audio", &self.audio.is_some())
             .field("segment_cache", &self.segment_cache.is_some())
+            .field("cancel", &self.control.cancel.is_some())
+            .field("timeout", &self.control.timeout)
             .finish()
     }
 }
@@ -700,6 +705,7 @@ mod unload_tests {
             progress: None,
             audio: None,
             segment_cache: None,
+            control: Default::default(),
         }
     }
 

@@ -116,6 +116,11 @@ pub fn split(text: &str, max_chars: usize) -> Vec<String> {
     pieces
 }
 
+/// Error reported when a piece loop notices the job was cancelled.
+fn cancelled() -> CoreError {
+    CoreError::Synth("synthesis cancelled".into())
+}
+
 /// Synthesize a request piece by piece when the engine declares a
 /// [`LongTextPolicy`] and the text is over its budget. Returns the engine's
 /// single call unchanged otherwise.
@@ -126,6 +131,9 @@ pub fn synthesize_long(
 ) -> Result<Audio> {
     let segments = split(&req.text, policy.max_chars);
     if segments.len() < 2 {
+        if req.control.cancelled() {
+            return Err(cancelled());
+        }
         // The engine may still take tens of seconds to load its weights;
         // keep the UI from showing a bare spinner.
         if let Some(progress) = &req.progress {
@@ -148,6 +156,11 @@ pub fn synthesize_long(
     let mut merged: Option<Audio> = None;
     let mut resumed = 0usize;
     for (index, segment) in segments.into_iter().enumerate() {
+        // Stopping between pieces keeps a cancelled job from synthesizing
+        // the rest of a long text.
+        if req.control.cancelled() {
+            return Err(cancelled());
+        }
         let cached = req
             .segment_cache
             .as_ref()
@@ -504,6 +517,7 @@ mod tests {
             progress: None,
             audio: None,
             segment_cache: None,
+            control: Default::default(),
         }
     }
 
