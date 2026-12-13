@@ -482,15 +482,14 @@ async fn synthesize_project(
 
     let handle = tokio::task::spawn_blocking(move || {
         worker.start();
-        let mut project = match store.get(&id) {
+        let project = match store.get(&id) {
             Ok(project) => project,
             Err(e) => {
                 worker.fail(&render_error(&e, lang));
                 return;
             }
         };
-        let report = |step: usize, total: usize| {
-            let value = if total == 0 {
+        let report = |step: usize, total: usize| {            let value = if total == 0 {
                 0.0
             } else {
                 step as f32 / total as f32
@@ -507,7 +506,7 @@ async fn synthesize_project(
             &store,
             &manager,
             &profiles,
-            &mut project,
+            &project,
             &only,
             &report,
             &cancelled,

@@ -7,8 +7,9 @@
 
 use crate::{
     profiles::ProfileStore,
-    projects::{self, Project, ProjectStore, Segment},
+    projects::{self, Project, ProjectStore},
 };
+pub use crate::projects::speech_text;
 use laverock_core::{
     decode_wav, encode_wav, resample_mono, trim_silence, Audio, CoreError, EngineManager, Result,
     SynthRequest,
@@ -58,26 +59,17 @@ fn prepare_voice(
     })
 }
 
-/// The line to speak: the translation when there is one, else the source.
-pub fn speech_text(segment: &Segment) -> &str {
-    let translated = segment.translated.trim();
-    if translated.is_empty() {
-        segment.text.trim()
-    } else {
-        translated
-    }
-}
-
 /// Synthesize the cues into `segments/<id>.wav`. `only` limits the run to
-/// those cue ids (empty means every cue with text). Finished cues are saved
-/// as they go, so cancelling or failing keeps the work already done.
+/// those cue ids (empty means every cue with text). Each finished cue is
+/// merged into the current project as it goes, so cancelling or failing keeps
+/// the work already done without rolling back edits made during the run.
 ///
 /// Returns the number of cues synthesized.
 pub fn synthesize(
     store: &ProjectStore,
     manager: &EngineManager,
     profiles: &ProfileStore,
-    project: &mut Project,
+    project: &Project,
     only: &[String],
     progress: &dyn Fn(usize, usize),
     cancelled: &dyn Fn() -> bool,
@@ -106,11 +98,10 @@ pub fn synthesize(
             break;
         }
         progress(step, total);
+        let segment_id = project.segments[index].id.clone();
+        let speech = speech_text(&project.segments[index]).to_string();
         let request = SynthRequest {
-            text: laverock_core::textnorm::expand_english_numbers(speech_text(
-                &project.segments[index],
-            ))
-            .into_owned(),
+            text: laverock_core::textnorm::expand_english_numbers(&speech).into_owned(),
             prompt_text: voice.text.clone(),
             prompt_samples: voice.samples.clone(),
             prompt_sr: voice.sample_rate,
@@ -123,7 +114,6 @@ pub fn synthesize(
             audio: None,
             segment_cache: None,
         };
-        let segment = &mut project.segments[index];
         let Audio {
             samples,
             sample_rate,
@@ -132,20 +122,31 @@ pub fn synthesize(
             Ok(audio) => audio,
             Err(e) => {
                 // Keep the failure on the cue and everything generated so far.
-                segment.status = "failed".to_string();
-                let _ = store.save(project);
+                let _ = store.record_segment_result(
+                    &project.id,
+                    &segment_id,
+                    &speech,
+                    &engine_id,
+                    &project.voice_id,
+                    None,
+                );
                 return Err(e);
             }
         };
         let wav = encode_wav(&samples, sample_rate)?;
-        store.write_segment_audio(&project.id, &segment.id, &wav)?;
-        segment.tts_path = projects::segment_rel_path(&segment.id);
-        segment.tts_duration = samples.len() as f32 / sample_rate.max(1) as f32;
-        segment.status = "done".to_string();
+        store.write_segment_audio(&project.id, &segment_id, &wav)?;
+        let duration = samples.len() as f32 / sample_rate.max(1) as f32;
+        store.record_segment_result(
+            &project.id,
+            &segment_id,
+            &speech,
+            &engine_id,
+            &project.voice_id,
+            Some((&projects::segment_rel_path(&segment_id), duration)),
+        )?;
         done += 1;
     }
 
-    store.save(project)?;
     Ok(done)
 }
 
@@ -245,6 +246,7 @@ pub fn mix(store: &ProjectStore, project: &Project) -> Result<Audio> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::projects::Segment;
     use std::{fs, path::PathBuf};
 
     fn temp_store(name: &str) -> (ProjectStore, PathBuf) {
