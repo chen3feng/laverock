@@ -12,7 +12,7 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io,
     path::{Path, PathBuf},
     sync::{
@@ -28,6 +28,10 @@ use tokio::sync::broadcast;
 const REPLAY_EVENTS: usize = 256;
 /// Finished jobs and their files are removed after this long.
 const JOB_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
+/// How often a running process looks for expired directories. New jobs prune
+/// the in-memory map; this slower sweep also covers directories whose job
+/// already left the map (or belonged to a previous process).
+const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -312,22 +316,27 @@ pub struct JobStore {
     root: PathBuf,
     jobs: Mutex<HashMap<String, Arc<Job>>>,
     counter: AtomicU64,
+    /// Epoch seconds of the last filesystem sweep, so creating jobs does not
+    /// rescan the directory every time.
+    last_sweep: AtomicU64,
 }
 
 impl JobStore {
     pub fn open(data_dir: &Path) -> io::Result<Self> {
         let root = data_dir.join("jobs");
         std::fs::create_dir_all(&root)?;
-        prune_old(&root);
+        prune_old(&root, retention_cutoff(), &HashSet::new());
         Ok(Self {
             root,
             jobs: Mutex::new(HashMap::new()),
             counter: AtomicU64::new(0),
+            last_sweep: AtomicU64::new(now_secs()),
         })
     }
 
     /// Create a queued job and its artifact directory.
     pub fn create(&self, kind: &str) -> io::Result<Arc<Job>> {
+        self.sweep();
         let id = format!(
             "{:x}-{:x}",
             now_millis(),
@@ -353,11 +362,41 @@ impl JobStore {
         Ok(job)
     }
 
-    /// Drop finished jobs past the retention window from the in-memory map.
-    /// Their artifact directories are pruned on the next startup.
+    /// Remove expired artifact directories left on disk, including those
+    /// whose job is no longer tracked. Runs at most once per
+    /// [`SWEEP_INTERVAL`]; callers may invoke it freely.
+    pub fn sweep(&self) {
+        let now = now_secs();
+        let last = self.last_sweep.load(Ordering::Relaxed);
+        if now.saturating_sub(last) < SWEEP_INTERVAL.as_secs() {
+            return;
+        }
+        if self
+            .last_sweep
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let jobs = self.jobs.lock().expect("job store lock");
+        let keep: HashSet<String> = jobs.keys().cloned().collect();
+        prune_old(&self.root, retention_cutoff(), &keep);
+    }
+
+    /// Drop finished jobs past the retention window and delete their files.
     fn prune(&self, jobs: &mut HashMap<String, Arc<Job>>) {
-        let cutoff = now_secs().saturating_sub(JOB_RETENTION.as_secs());
-        jobs.retain(|_, job| job.created_at >= cutoff || !job.snapshot().status.is_terminal());
+        self.prune_before(jobs, now_secs().saturating_sub(JOB_RETENTION.as_secs()));
+    }
+
+    /// Drop finished jobs created at or before `cutoff` (epoch seconds).
+    fn prune_before(&self, jobs: &mut HashMap<String, Arc<Job>>, cutoff: u64) {
+        jobs.retain(|_, job| {
+            let keep = job.created_at > cutoff || !job.snapshot().status.is_terminal();
+            if !keep {
+                let _ = std::fs::remove_dir_all(&job.dir);
+            }
+            keep
+        });
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<Job>> {
@@ -390,24 +429,34 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Remove artifact directories left by a previous process once they are
-/// older than the retention window.
-fn prune_old(root: &Path) {
+/// Remove artifact directories older than `cutoff` whose id is not in `keep`
+/// (jobs this process still tracks). Used at startup with an empty set and
+/// periodically at runtime with the live ids.
+fn prune_old(root: &Path, cutoff: SystemTime, keep: &HashSet<String>) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
     for entry in entries.flatten() {
+        if keep.contains(&entry.file_name().to_string_lossy().into_owned()) {
+            continue;
+        }
         let path = entry.path();
         let Ok(meta) = entry.metadata() else { continue };
         let old = meta
             .modified()
             .ok()
-            .and_then(|m| SystemTime::now().duration_since(m).ok())
-            .is_some_and(|age| age > JOB_RETENTION);
+            .is_some_and(|modified| modified < cutoff);
         if old {
             let _ = std::fs::remove_dir_all(&path);
         }
     }
+}
+
+/// Directories modified before this instant are expired.
+fn retention_cutoff() -> SystemTime {
+    SystemTime::now()
+        .checked_sub(JOB_RETENTION)
+        .unwrap_or(UNIX_EPOCH)
 }
 
 #[cfg(test)]
@@ -516,6 +565,43 @@ mod tests {
         let status = child.lock().unwrap().wait().unwrap();
         assert!(!status.success(), "cancelled child should be killed");
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn expired_jobs_lose_their_directories() {
+        let (store, dir) = store("expired");
+        let job = store.create("test").unwrap();
+        job.artifact("out.wav", b"RIFF").unwrap();
+        job.finish(1);
+        assert!(job.dir.exists());
+
+        let mut jobs = store.jobs.lock().unwrap();
+        store.prune_before(&mut jobs, u64::MAX);
+        drop(jobs);
+
+        assert!(store.get(job.id()).is_none());
+        assert!(!job.dir.exists(), "expired job files should be deleted");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_sweep_removes_orphan_dirs_but_keeps_live_jobs() {
+        let (store, dir) = store("sweep");
+        let live = store.create("test").unwrap();
+        let orphan = store.root.join("left-by-an-old-process");
+        std::fs::create_dir_all(&orphan).unwrap();
+
+        let keep: HashSet<String> = [live.id().to_string()].into_iter().collect();
+        // A cutoff in the future expires every directory the set does not cover.
+        prune_old(
+            &store.root,
+            SystemTime::now() + Duration::from_secs(1),
+            &keep,
+        );
+
+        assert!(live.dir.exists());
+        assert!(!orphan.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 
