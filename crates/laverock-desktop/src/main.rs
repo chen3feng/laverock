@@ -36,6 +36,11 @@ const RELEASES_URL: &str = "https://github.com/chen3feng/laverock/releases";
 
 struct ServerProcess(Mutex<Option<Child>>);
 
+/// The URL the main window points at. When the preferred port is taken the
+/// server moves to a free one, and a failed update must bring it back to
+/// the same address or the page loses its backend.
+struct CurrentUrl(Mutex<Option<String>>);
+
 /// The proxy fields of `<data>/settings.json`, read by the updater so it
 /// follows the same choice as model downloads.
 #[derive(Default, serde::Deserialize)]
@@ -82,6 +87,7 @@ fn main() {
         ))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(ServerProcess(Mutex::new(None)))
+        .manage(CurrentUrl(Mutex::new(None)))
         .manage(PendingSave(Mutex::new(None)))
         .manage(PendingUpdate(Mutex::new(None)))
         .manage(UpdateProgress(Arc::new(Mutex::new(
@@ -106,8 +112,15 @@ fn main() {
             // (old layout, no engines) inside the new app.
             let mut url = base_url.clone();
             if !server_is_ours(addr) {
-                // Leave a foreign server alone; start ours on a free port.
-                let addr = if http_ok(addr) { free_addr(addr) } else { addr };
+                // Leave whatever holds the preferred port alone — a stale
+                // Laverock or an unrelated program — and start ours on a
+                // free one, since spawning on an occupied port would only
+                // make the server exit.
+                let addr = if addr_is_free(addr) {
+                    addr
+                } else {
+                    free_addr(addr)
+                };
                 match spawn_server(app.handle(), addr) {
                     Ok(child) => {
                         let state = app.state::<ServerProcess>();
@@ -117,6 +130,8 @@ fn main() {
                 }
                 url = format!("http://{addr}");
             }
+
+            *app.state::<CurrentUrl>().0.lock().expect("url lock") = Some(url.clone());
 
             let target_addr = parse_addr(&url).unwrap_or(addr);
             let ready = wait_for_server(target_addr, Duration::from_secs(20));
@@ -162,7 +177,7 @@ fn main() {
         .expect("failed to build Laverock deskop app")
         .run(|app, event| {
             if let RunEvent::Exit = event {
-                stop_server(app);
+                let _ = stop_server(app);
             }
         });
 }
@@ -439,17 +454,24 @@ async fn install_update(
 
     // The installer replaces the sidecar server's binary too, so stop it
     // before touching the app bundle. If installation fails, bring it back
-    // so the open page keeps working.
-    stop_server(&app);
+    // at the address the open page is using, so the window keeps working.
+    let stopped = stop_server(&app);
     if let Err(e) = update.install(&bytes) {
-        let preferred = parse_addr(DEFAULT_URL).expect("default server address");
-        let addr = if http_ok(preferred) {
-            free_addr(preferred)
-        } else {
-            preferred
-        };
-        if let Ok(child) = spawn_server(&app, addr) {
-            *app.state::<ServerProcess>().0.lock().expect("server lock") = Some(child);
+        if stopped {
+            let current = app
+                .state::<CurrentUrl>()
+                .0
+                .lock()
+                .expect("url lock")
+                .clone();
+            let addr = current
+                .as_deref()
+                .and_then(parse_addr)
+                .or_else(|| parse_addr(DEFAULT_URL))
+                .expect("default server address");
+            if let Ok(child) = spawn_server(&app, addr) {
+                *app.state::<ServerProcess>().0.lock().expect("server lock") = Some(child);
+            }
         }
         return Err(e.to_string());
     }
@@ -477,33 +499,39 @@ fn update_progress(progress: tauri::State<'_, UpdateProgress>) -> serde_json::Va
     })
 }
 
-fn stop_server(app: &tauri::AppHandle) {
-    if let Some(mut child) = app
+/// Stop the server this shell started, if any. Returns whether a process
+/// was actually stopped: an attached server (started elsewhere) is left
+/// alone, and a failed update then has nothing to restart.
+fn stop_server(app: &tauri::AppHandle) -> bool {
+    let Some(mut child) = app
         .state::<ServerProcess>()
         .0
         .lock()
         .expect("server lock")
         .take()
-    {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    else {
+        return false;
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    true
 }
 
 /// Only the local server may be downloaded from: the SPA is served over
 /// loopback HTTP, and this keeps a compromised page from turning the shell
 /// into a file fetcher for arbitrary hosts.
+///
+/// Parsed rather than sliced: in `http://127.0.0.1:8787@evil.com/x` the
+/// part before `@` is userinfo and the request goes to `evil.com`, so a
+/// textual host check would be bypassed.
 fn is_loopback_http_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else {
+    let Ok(url) = tauri::Url::parse(url) else {
         return false;
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = if let Some(rest) = authority.strip_prefix('[') {
-        rest.split(']').next().unwrap_or_default()
-    } else {
-        authority.split(':').next().unwrap_or_default()
-    };
-    matches!(host, "127.0.0.1" | "localhost" | "::1")
+    url.scheme() == "http"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
 }
 
 fn downloads_dir() -> Option<PathBuf> {
@@ -760,6 +788,13 @@ fn server_is_ours(addr: SocketAddr) -> bool {
         .is_some_and(|version| version == env!("CARGO_PKG_VERSION"))
 }
 
+/// Whether nothing is listening on `addr`. Bind-and-drop, like
+/// [`free_addr`]: the brief window only races with another process grabbing
+/// the same port.
+fn addr_is_free(addr: SocketAddr) -> bool {
+    std::net::TcpListener::bind(addr).is_ok()
+}
+
 /// A free loopback port, for when the preferred one belongs to a foreign
 /// server. Bind-and-drop: the window before the spawn is tiny and only
 /// races with another process grabbing the same ephemeral port.
@@ -808,6 +843,8 @@ mod tests {
         ));
         assert!(is_loopback_http_url("http://localhost:8787/x"));
         assert!(is_loopback_http_url("http://[::1]:8787/x"));
+        // A fallback port is still the local server.
+        assert!(is_loopback_http_url("http://127.0.0.1:54321/api/x"));
     }
 
     #[test]
@@ -816,5 +853,14 @@ mod tests {
         assert!(!is_loopback_http_url("http://example.com/x"));
         assert!(!is_loopback_http_url("http://127.0.0.1.evil.com/x"));
         assert!(!is_loopback_http_url("file:///etc/passwd"));
+    }
+
+    #[test]
+    fn rejects_loopback_lookalikes_with_userinfo() {
+        // `127.0.0.1:8787` here is userinfo; the request would go to evil.com.
+        assert!(!is_loopback_http_url("http://127.0.0.1:8787@evil.com/x"));
+        assert!(!is_loopback_http_url("http://user:pass@127.0.0.1:8787/x"));
+        assert!(!is_loopback_http_url("http://localhost@evil.com/x"));
+        assert!(!is_loopback_http_url("http://[::1]@evil.com/x"));
     }
 }

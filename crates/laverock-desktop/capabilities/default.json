@@ -4,7 +4,7 @@
   "description": "The UI is served by the local server over HTTP. Only the export, settings-picker and update commands are exposed to that origin: the SPA picks save destinations and a models directory, and checks/downloads desktop updates.",
   "windows": ["main"],
   "remote": {
-    "urls": ["http://127.0.0.1:8787", "http://localhost:8787"]
+    "urls": ["http://127.0.0.1:*", "http://localhost:*"]
   },
   "permissions": [
     "allow-pick-export-path",
