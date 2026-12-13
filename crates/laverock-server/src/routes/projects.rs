@@ -804,27 +804,41 @@ async fn export_video(
                 None
             };
             let output = store.export_target(&id, &output_name)?;
+            // Render to a unique file in the same directory and replace the
+            // previous export only after ffmpeg finishes, so a failed or
+            // cancelled run cannot destroy a usable file.
+            let temp =
+                store.export_target(&id, &format!("export-{}.part.{}", new_id('u'), container))?;
             let subtitle_language = if language.is_empty() {
                 None
             } else {
                 Some(language.as_str())
             };
-            ffmpeg.mux_video(&MuxOptions {
-                video: &video,
-                audio: audio.as_deref(),
-                subtitles: subtitle_path.as_deref(),
-                subtitle_codec: codec,
-                subtitle_language,
-                audio_codec,
-                duration: project.source.duration,
-                output: &output,
-            })
+            match ffmpeg.mux_video(
+                &MuxOptions {
+                    video: &video,
+                    audio: audio.as_deref(),
+                    subtitles: subtitle_path.as_deref(),
+                    subtitle_codec: codec,
+                    subtitle_language,
+                    audio_codec,
+                    duration: project.source.duration,
+                    output: &temp,
+                },
+                &|| worker.is_cancelled(),
+            ) {
+                Ok(()) => Ok((temp, output)),
+                Err(e) => {
+                    let _ = fs::remove_file(&temp);
+                    Err(e)
+                }
+            }
         })();
         if let Some(path) = &subtitle_path {
             let _ = fs::remove_file(path);
         }
-        match outcome {
-            Ok(()) => {}
+        let (temp, output) = match outcome {
+            Ok(paths) => paths,
             Err(e) if worker.is_cancelled() => {
                 worker.log(&render_error(&e, lang));
                 worker.finish_cancelled(0);
@@ -834,9 +848,16 @@ async fn export_video(
                 worker.fail(&render_error(&e, lang));
                 return;
             }
-        }
+        };
         if worker.is_cancelled() {
+            let _ = fs::remove_file(&temp);
             worker.finish_cancelled(0);
+            return;
+        }
+        if let Err(e) = fs::rename(&temp, &output) {
+            let _ = fs::remove_file(&temp);
+            let e: CoreError = e.into();
+            worker.fail(&render_error(&e, lang));
             return;
         }
         worker.set_progress(0.9, None);
