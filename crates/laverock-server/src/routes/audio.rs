@@ -194,7 +194,10 @@ async fn transcribe_stream(
                 "start": segment.start,
                 "end": segment.end,
             });
-            let _ = tx.blocking_send(Ok(sse_frame("segment", &payload.to_string())));
+            // Cue frames are lossy: a paused client must not block the
+            // recognizer or pile up work. The final frame carries every
+            // segment, so a dropped cue only shortens the live preview.
+            let _ = tx.try_send(Ok(sse_frame("segment", &payload.to_string())));
         });
         match result {
             Ok(transcript) => {

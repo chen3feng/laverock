@@ -125,7 +125,7 @@ impl Transcriber {
         }
         self.inner
             .lock()
-            .expect("transcriber lock poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
     }
 
@@ -192,6 +192,11 @@ impl Transcriber {
     /// pass. The returned transcript has the same shape as
     /// [`Self::transcribe_detailed`]; its text is assembled from the cues
     /// because every chunk is decoded on its own.
+    ///
+    /// Each chunk is decoded under the recognizer lock, but the lock is
+    /// released before `on_segment` runs: a caller streaming to a slow
+    /// client must not stall every other transcription. It also means a
+    /// panic in the callback cannot poison the lock mid-decode.
     pub fn transcribe_progressive<F>(
         &self,
         wav: &[u8],
@@ -202,47 +207,56 @@ impl Transcriber {
         F: FnMut(&TranscriptSegment),
     {
         let (samples, sample_rate) = decode_clip(wav)?;
-        self.with_recognizer(model, |recognizer| {
-            let rate = sample_rate.max(1);
-            let duration = samples.len() as f32 / rate as f32;
-            let mut segments = Vec::new();
-            for (start, end) in stream_chunks(&samples, sample_rate.max(1) as u32) {
-                let offset = start as f32 / rate as f32;
-                let chunk_duration = (end - start) as f32 / rate as f32;
-                let chunk = &samples[start..end];
-                let (text, tokens, times) = match recognizer.run(chunk, rate) {
-                    Some(result) => (
-                        result.text.trim().to_string(),
-                        result.tokens,
-                        result.timestamps,
-                    ),
-                    None => (String::new(), Vec::new(), None),
-                };
-                let mut cues = match times {
-                    Some(times) if !tokens.is_empty() && times.len() == tokens.len() => {
-                        segments_from_tokens(&tokens, &times, chunk_duration)
-                    }
-                    _ => recognizer.segments_by_speech(chunk, rate, &text, chunk_duration),
-                };
-                for cue in &mut cues {
-                    cue.start = (cue.start + offset).min(duration);
-                    cue.end = (cue.end + offset).min(duration);
-                }
-                for cue in cues {
-                    if cue.text.trim().is_empty() {
-                        continue;
-                    }
-                    on_segment(&cue);
-                    segments.push(cue);
-                }
+        let rate = sample_rate.max(1);
+        let duration = samples.len() as f32 / rate as f32;
+        let (manifest, dir) = {
+            let roots = self.roots();
+            model_manifest_in(&roots, model)?
+        };
+        let key = manifest.id.clone();
+        let mut language = None;
+        let mut segments = Vec::new();
+        for (start, end) in stream_chunks(&samples, sample_rate.max(1) as u32) {
+            let offset = start as f32 / rate as f32;
+            let chunk_duration = (end - start) as f32 / rate as f32;
+            let chunk = &samples[start..end];
+            let (mut cues, chunk_language) =
+                self.with_loaded(&key, &manifest, &dir, |recognizer| {
+                    let (text, tokens, times) = match recognizer.run(chunk, rate) {
+                        Some(result) => (
+                            result.text.trim().to_string(),
+                            result.tokens,
+                            result.timestamps,
+                        ),
+                        None => (String::new(), Vec::new(), None),
+                    };
+                    let cues = match times {
+                        Some(times) if !tokens.is_empty() && times.len() == tokens.len() => {
+                            segments_from_tokens(&tokens, &times, chunk_duration)
+                        }
+                        _ => recognizer.segments_by_speech(chunk, rate, &text, chunk_duration),
+                    };
+                    Ok((cues, recognizer.language.clone()))
+                })?;
+            language = chunk_language;
+            for cue in &mut cues {
+                cue.start = (cue.start + offset).min(duration);
+                cue.end = (cue.end + offset).min(duration);
             }
-            let text = join_text(segments.iter().map(|segment| segment.text.as_str()));
-            Ok(Transcript {
-                text,
-                segments,
-                language: recognizer.language.clone(),
-                duration,
-            })
+            for cue in cues {
+                if cue.text.trim().is_empty() {
+                    continue;
+                }
+                on_segment(&cue);
+                segments.push(cue);
+            }
+        }
+        let text = join_text(segments.iter().map(|segment| segment.text.as_str()));
+        Ok(Transcript {
+            text,
+            segments,
+            language,
+            duration,
         })
     }
 
@@ -260,15 +274,27 @@ impl Transcriber {
             let roots = self.roots();
             model_manifest_in(&roots, model)?
         };
-        let key = manifest.id.clone();
+        self.with_loaded(&manifest.id, &manifest, &dir, f)
+    }
+
+    /// Run `f` on an already resolved model, loading it if needed. The lock
+    /// covers only this call, and a poisoned map from a previous panic is
+    /// recovered instead of failing every later request forever.
+    fn with_loaded<T>(
+        &self,
+        key: &str,
+        manifest: &Manifest,
+        dir: &Path,
+        f: impl FnOnce(&Recognizer) -> Result<T>,
+    ) -> Result<T> {
         let mut guard = self
             .inner
             .lock()
-            .map_err(|_| CoreError::Load("transcriber lock poisoned".into()))?;
-        if !guard.contains_key(&key) {
-            guard.insert(key.clone(), Recognizer::load(&manifest, &dir)?);
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !guard.contains_key(key) {
+            guard.insert(key.to_string(), Recognizer::load(manifest, dir)?);
         }
-        f(guard.get(&key).expect("loaded above"))
+        f(guard.get(key).expect("loaded above"))
     }
 }
 
@@ -737,6 +763,34 @@ mod tests {
         assert!(model_manifest_in(std::slice::from_ref(&dir), None).is_err());
         assert!(!Transcriber::new(&dir).available());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_poisoned_recognizer_lock_is_recovered() {
+        let dir = std::env::temp_dir().join(format!("laverock-stt-poison-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let transcriber = Transcriber::new(&dir);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = transcriber.inner.lock().unwrap();
+            panic!("poison the recognizer map");
+        }));
+
+        let manifest: Manifest = serde_json::from_str(
+            r#"{"id":"stt-poison","kind":"stt","name":"Poison",
+               "stt":{"model":"missing.onnx","tokens":"tokens.txt"}}"#,
+        )
+        .unwrap();
+        // The lock is recovered, so the failure is the missing model file,
+        // not a poisoned mutex that would break every later request.
+        let error = transcriber
+            .with_loaded("stt-poison", &manifest, &dir, |_| Ok::<(), CoreError>(()))
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("missing STT model"),
+            "the lock should be recovered, got: {error}"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
