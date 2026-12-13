@@ -11,30 +11,48 @@ function readDraft() {
 }
 
 function collectDraft() {
-  const params = {};
-  document.querySelectorAll('#engineParams [data-param]').forEach((el) => {
-    params[el.dataset.param] = el.value;
-  });
+  // Read the real controls (`[data-type]`); the wrapping div also carries
+  // `data-param`, and its `value` is not the user's setting.
+  const params = collectParams('engineParams');
+  const engine = $('engine').value;
+  // Engines have different controls, so each keeps its tuned values;
+  // switching recollects the new engine's defaults. Without this a switch
+  // would overwrite the values of the engine left behind.
+  const paramsByEngine = { ...(readDraft().paramsByEngine || {}) };
+  if (engine) paramsByEngine[engine] = params;
   return {
-    engine: $('engine').value,
+    engine,
     profile: $('profile').value,
     text: $('text').value,
     prompt: $('prompt_text').value,
     params,
+    paramsByEngine,
     effects: synthChain,
     effectPreset: synthPresetId,
   };
 }
 
-let draftScheduled = false;
+let draftTimer = null;
+function writeDraft() {
+  localStorage.setItem(DRAFT_KEY, JSON.stringify(collectDraft()));
+}
+
 function saveDraft() {
   // Coalesce bursts of input events.
-  if (draftScheduled) return;
-  draftScheduled = true;
-  setTimeout(() => {
-    draftScheduled = false;
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(collectDraft()));
+  if (draftTimer) return;
+  draftTimer = setTimeout(() => {
+    draftTimer = null;
+    writeDraft();
   }, 100);
+}
+
+// Keep the values of the engine whose controls are being replaced, under
+// that engine's id.
+function rememberEngineParams(engineId, params) {
+  const d = readDraft();
+  const paramsByEngine = { ...(d.paramsByEngine || {}) };
+  paramsByEngine[engineId] = params;
+  localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...d, paramsByEngine }));
 }
 
 // Re-apply saved text/transcript fields. Called after selects change, so
@@ -73,11 +91,12 @@ function wireDraftPersistence() {
 
 // Apply saved values to a rendered parameter grid. Selects only accept one
 // of their option values; checkboxes take a boolean string; ranges and text
-// inputs take the raw value.
+// inputs take the raw value. `[data-type]` skips the wrapping div, which
+// carries the parameter name but is not the control.
 function applyDraftParams(hostId, params) {
   if (!params) return;
   for (const [name, value] of Object.entries(params)) {
-    const el = document.querySelector(`#${hostId} [data-param="${name}"]`);
+    const el = document.querySelector(`#${hostId} [data-param="${name}"][data-type]`);
     if (!el) continue;
     if (el.dataset.type === 'bool') {
       el.checked = value === 'true';
@@ -85,6 +104,9 @@ function applyDraftParams(hostId, params) {
       if ([...el.options].some((o) => o.value === value)) el.value = value;
     } else {
       el.value = value;
+      // The range control prints its value in a sibling span that only
+      // updates on input events; without this it shows the default.
+      if (el.type === 'range') el.dispatchEvent(new Event('input', { bubbles: true }));
     }
   }
 }
@@ -103,7 +125,10 @@ async function restoreSynthDraft() {
     $('profile').value = d.profile;
   }
   syncProfileUI();
-  applyDraftParams('engineParams', d.params);
+  applyDraftParams(
+    'engineParams',
+    (d.paramsByEngine || {})[$('engine').value] || d.params,
+  );
   restoreDraftFields();
   // Effects load before this runs, so a saved preset id can be checked
   // against the current list.

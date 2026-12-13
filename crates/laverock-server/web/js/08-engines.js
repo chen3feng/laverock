@@ -216,7 +216,9 @@ function collectEngineParams() {
 
 function collectParams(hostId) {
   const out = {};
-  for (const el of document.querySelectorAll(`#${hostId} [data-param]`)) {
+  // `[data-type]` selects the control itself, not the wrapping div, whose
+  // `value` is undefined.
+  for (const el of document.querySelectorAll(`#${hostId} [data-param][data-type]`)) {
     const type = el.dataset.type;
     out[el.dataset.param] = type === 'bool' ? String(el.checked) : el.value;
   }
@@ -231,7 +233,13 @@ function engineUsesClone(e) {
   return !!e && (e.capabilities || []).includes('clone');
 }
 
+// Which engine the parameter grid was built for. The select's value has
+// already changed by the time onchange runs, so the handler cannot read
+// the engine being left from it.
+let renderedEngineId = '';
+
 function syncEngine() {
+  renderedEngineId = $('engine').value;
   const e = engines.find((x) => x.id === $('engine').value);
   if (!e) {
     $('engineHint').textContent = '';
@@ -244,8 +252,17 @@ function syncEngine() {
   syncVisibility();
 }
 
-// Engine/voice switches must not discard text the user already typed.
-$('engine').onchange = () => { syncEngine(); restoreDraftFields(); saveDraft(); };
+// Engine/voice switches must not discard text the user already typed, and
+// each engine keeps the parameter values it was tuned to.
+$('engine').onchange = () => {
+  if (renderedEngineId && renderedEngineId !== $('engine').value) {
+    rememberEngineParams(renderedEngineId, collectParams('engineParams'));
+  }
+  syncEngine();
+  restoreDraftFields();
+  applyDraftParams('engineParams', (readDraft().paramsByEngine || {})[$('engine').value]);
+  saveDraft();
+};
 $('profile').onchange = () => { syncProfileUI(); restoreDraftFields(); saveDraft(); };
 
 function syncMusicEngine() {
