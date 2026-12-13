@@ -2740,6 +2740,10 @@ addI18n({
     "ui.download_started_progress_is_shown": "已开始下载，进度会显示在卡片里",
     "ui.install_failed_see_the_log": "安装失败，请查看卡片中的日志",
     "ui.install_finished": "安装流程结束",
+    "ui.cancel_install": "取消安装",
+    "ui.cancel_requested": "正在取消安装…",
+    "ui.install_cancelled": "安装已取消",
+    "ui.could_not_cancel_the_install": "无法取消安装：",
     "ui.delete_model": "删除模型",
     "ui.confirm_delete_message": "删除 {model}？模型文件会从磁盘移除，此操作不可撤销。",
     "ui.model_deleted": "已删除 {model}",
@@ -2873,6 +2877,10 @@ addI18n({
     "ui.download_started_progress_is_shown": "Download started; progress is shown on the card",
     "ui.install_failed_see_the_log": "Install failed; see the log on the card",
     "ui.install_finished": "Install finished",
+    "ui.cancel_install": "Cancel install",
+    "ui.cancel_requested": "Cancelling the install…",
+    "ui.install_cancelled": "Install cancelled",
+    "ui.could_not_cancel_the_install": "Could not cancel the install: ",
     "ui.delete_model": "Delete model",
     "ui.confirm_delete_message": "Delete {model}? Its files are removed from disk; this cannot be undone.",
     "ui.model_deleted": "Deleted {model}",
@@ -6409,6 +6417,7 @@ function modelCard(model, installed, readonly) {
   const running = !!job && job.status === 'running';
   const stale = installed && !!model.problem;
   const failed = !!job && job.status === 'failed' && !installed;
+  const cancelled = !!job && job.status === 'cancelled' && !installed;
   const engine = engineFor(model);
   const open = expandedModels.has(model.id);
   const caps = (model.capabilities || []).map(capabilityLabel).join(t("ui.text"));
@@ -6443,7 +6452,7 @@ function modelCard(model, installed, readonly) {
       ${model.manual ? `<div class="hint">${t("ui.manually_installed_manifest")}</div>` : ''}
       ${installed && !stale ? `<div class="hint">${engine ? esc(engine.kind) + ' · ' : ''}${esc(loadedLabel(model, engine))}</div>` : ''}
       ${installed ? `<div class="hint">${t("ui.directory")}: models/${esc(model.dir)}</div>` : ''}
-      ${job && (running || failed) ? `<pre class="log">${esc(job.log || '')}</pre>` : ''}
+      ${job && (running || failed || cancelled) ? `<pre class="log">${esc(job.log || '')}</pre>` : ''}
     </div>
     ${running ? progressBarHtml(job) : ''}
     <div class="model-actions"></div>`;
@@ -6494,6 +6503,7 @@ function modelCard(model, installed, readonly) {
   btn.disabled = running || !scriptsReady || !!model.unsupported || !!model.memory_short;
   btn.onclick = () => installModel(model.id);
   actions.appendChild(btn);
+  if (running) actions.appendChild(cancelInstallButton(model));
   if (installed) actions.appendChild(deleteButton(model));
   if (!scriptsReady) {
     const hint = document.createElement('span');
@@ -6576,6 +6586,28 @@ function deleteButton(model) {
   return btn;
 }
 
+// Stop a running install. The server kills the download script and its
+// children; the card turns into a "cancelled" state once the thread has
+// noticed, and the partial download stays for a later retry.
+function cancelInstallButton(model) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'ghost small';
+  btn.textContent = t('ui.cancel_install');
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      await api(`/api/models/${encodeURIComponent(model.id)}/cancel`, { method: 'POST' });
+      toast(t('ui.cancel_requested'));
+      await loadModels();
+    } catch (e) {
+      btn.disabled = false;
+      toast(t('ui.could_not_cancel_the_install') + e.message, true);
+    }
+  };
+  return btn;
+}
+
 async function installModel(id) {
   try {
     await api(`/api/models/${encodeURIComponent(id)}/install`, { method: 'POST' });
@@ -6621,13 +6653,16 @@ function schedulePoll() {
       clearInterval(modelsTimer);
       modelsTimer = null;
       const failed = modelsData.models.some((m) => m.job && m.job.status === 'failed' && !m.installed);
+      const cancelled = modelsData.models.some((m) => m.job && m.job.status === 'cancelled' && !m.installed);
       await loadEngines();
       await loadModels();
       // An STT model install flips the transcribe health flag.
       loadHealth();
-      toast(failed
-        ? (t("ui.install_failed_see_the_log"))
-        : (t("ui.install_finished")), failed);
+      toast(cancelled && !failed
+        ? t("ui.install_cancelled")
+        : failed
+          ? (t("ui.install_failed_see_the_log"))
+          : (t("ui.install_finished")), failed);
     }
   }, 1500);
 }

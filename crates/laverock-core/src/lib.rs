@@ -50,7 +50,9 @@ pub use manifest::{
 };
 pub use modelspec::ModelSpec;
 pub use onnx::model_variant;
-pub use process::{hide_console, CancelCheck, RunControl, TempDir};
+pub use process::{
+    hide_console, kill_tree, wait_controlled, CancelCheck, Ended, RunControl, TempDir,
+};
 pub use task::TaskKind;
 pub use transcribe::{Transcriber, Transcript, TranscriptSegment};
 

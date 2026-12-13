@@ -171,6 +171,7 @@ function modelCard(model, installed, readonly) {
   const running = !!job && job.status === 'running';
   const stale = installed && !!model.problem;
   const failed = !!job && job.status === 'failed' && !installed;
+  const cancelled = !!job && job.status === 'cancelled' && !installed;
   const engine = engineFor(model);
   const open = expandedModels.has(model.id);
   const caps = (model.capabilities || []).map(capabilityLabel).join(t("ui.text"));
@@ -205,7 +206,7 @@ function modelCard(model, installed, readonly) {
       ${model.manual ? `<div class="hint">${t("ui.manually_installed_manifest")}</div>` : ''}
       ${installed && !stale ? `<div class="hint">${engine ? esc(engine.kind) + ' · ' : ''}${esc(loadedLabel(model, engine))}</div>` : ''}
       ${installed ? `<div class="hint">${t("ui.directory")}: models/${esc(model.dir)}</div>` : ''}
-      ${job && (running || failed) ? `<pre class="log">${esc(job.log || '')}</pre>` : ''}
+      ${job && (running || failed || cancelled) ? `<pre class="log">${esc(job.log || '')}</pre>` : ''}
     </div>
     ${running ? progressBarHtml(job) : ''}
     <div class="model-actions"></div>`;
@@ -256,6 +257,7 @@ function modelCard(model, installed, readonly) {
   btn.disabled = running || !scriptsReady || !!model.unsupported || !!model.memory_short;
   btn.onclick = () => installModel(model.id);
   actions.appendChild(btn);
+  if (running) actions.appendChild(cancelInstallButton(model));
   if (installed) actions.appendChild(deleteButton(model));
   if (!scriptsReady) {
     const hint = document.createElement('span');
@@ -338,6 +340,28 @@ function deleteButton(model) {
   return btn;
 }
 
+// Stop a running install. The server kills the download script and its
+// children; the card turns into a "cancelled" state once the thread has
+// noticed, and the partial download stays for a later retry.
+function cancelInstallButton(model) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'ghost small';
+  btn.textContent = t('ui.cancel_install');
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      await api(`/api/models/${encodeURIComponent(model.id)}/cancel`, { method: 'POST' });
+      toast(t('ui.cancel_requested'));
+      await loadModels();
+    } catch (e) {
+      btn.disabled = false;
+      toast(t('ui.could_not_cancel_the_install') + e.message, true);
+    }
+  };
+  return btn;
+}
+
 async function installModel(id) {
   try {
     await api(`/api/models/${encodeURIComponent(id)}/install`, { method: 'POST' });
@@ -383,13 +407,16 @@ function schedulePoll() {
       clearInterval(modelsTimer);
       modelsTimer = null;
       const failed = modelsData.models.some((m) => m.job && m.job.status === 'failed' && !m.installed);
+      const cancelled = modelsData.models.some((m) => m.job && m.job.status === 'cancelled' && !m.installed);
       await loadEngines();
       await loadModels();
       // An STT model install flips the transcribe health flag.
       loadHealth();
-      toast(failed
-        ? (t("ui.install_failed_see_the_log"))
-        : (t("ui.install_finished")), failed);
+      toast(cancelled && !failed
+        ? t("ui.install_cancelled")
+        : failed
+          ? (t("ui.install_failed_see_the_log"))
+          : (t("ui.install_finished")), failed);
     }
   }, 1500);
 }
