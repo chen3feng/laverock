@@ -282,15 +282,112 @@ pub(crate) fn token_from_headers(headers: &axum::http::HeaderMap) -> Option<Stri
     })
 }
 
+/// Whether `host` is a name a local browser may use for this server.
+///
+/// A malicious page that rebinds its own domain to 127.0.0.1 still sends
+/// that domain in `Host`, so only loopback literals and `localhost` pass.
+/// A missing port is accepted (the desktop's HTTP/1.0 health probe sends
+/// `Host: localhost`); when present it must be this server's port.
+fn is_trusted_host(host: &str, port: u16) -> bool {
+    let Some((name, host_port)) = split_authority(host) else {
+        return false;
+    };
+    if host_port.is_some_and(|host_port| host_port != port) {
+        return false;
+    }
+    name.eq_ignore_ascii_case("localhost")
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Split `host[:port]`, accepting a bracketed IPv6 literal.
+fn split_authority(authority: &str) -> Option<(&str, Option<u16>)> {
+    let authority = authority.trim();
+    if authority.is_empty() {
+        return None;
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (name, tail) = rest.split_once(']')?;
+        let port = match tail {
+            "" => None,
+            tail => Some(tail.strip_prefix(':')?.parse().ok()?),
+        };
+        return Some((name, port));
+    }
+    match authority.rsplit_once(':') {
+        Some((name, port)) if !name.contains(':') => Some((name, Some(port.parse().ok()?))),
+        // A bare IPv6 address (not valid in `Host`, tolerated from CLIs).
+        _ => Some((authority, None)),
+    }
+}
+
+/// Whether a browser `Origin` names the same authority as `Host`.
+fn is_same_origin(origin: &str, host: &str) -> bool {
+    let Some((_, authority)) = origin.split_once("://") else {
+        return false; // `null` and other opaque origins
+    };
+    match (split_authority(authority), split_authority(host)) {
+        (Some((origin_name, origin_port)), Some((host_name, host_port))) => {
+            origin_name.eq_ignore_ascii_case(host_name) && origin_port == host_port
+        }
+        _ => false,
+    }
+}
+
+fn untrusted_origin() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        axum::Json(
+            serde_json::json!({ "error": laverock_core::i18n::Message::new(
+                laverock_core::i18n::Key::UntrustedOrigin,
+            ).render(request_lang()) }),
+        ),
+    )
+        .into_response()
+}
+
 /// Loopback is trusted; LAN requests need a paired device token, either
 /// as `Authorization: Bearer …` or as the pairing cookie (needed for
 /// `<audio src>` and EventSource, which cannot set headers).
+///
+/// Loopback trust alone is not enough: any page in a local browser can
+/// reach 127.0.0.1, and a DNS-rebinding page can read the responses. So a
+/// loopback request must carry a loopback `Host`, and a state-changing
+/// request with an `Origin` must come from the same authority.
 async fn auth_middleware(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request<Body>,
     next: Next,
 ) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok());
+
+    // Browsers attach Origin to state-changing requests. A local CLI sends
+    // none and stays compatible.
+    if !matches!(
+        *req.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+    ) {
+        if let Some(origin) = req.headers().get(header::ORIGIN) {
+            let same_origin = origin
+                .to_str()
+                .ok()
+                .zip(host)
+                .is_some_and(|(origin, host)| is_same_origin(origin, host));
+            if !same_origin {
+                return untrusted_origin();
+            }
+        }
+    }
+
+    if peer.ip().is_loopback() && !host.is_some_and(|host| is_trusted_host(host, state.port)) {
+        return untrusted_origin();
+    }
+
     if peer.ip().is_loopback() || is_public_path(req.uri().path()) {
         return next.run(req).await;
     }
@@ -344,4 +441,44 @@ pub(crate) fn router(state: AppState) -> Router {
         // Outermost: every handler and error mapping sees the request language.
         .layer(middleware::from_fn(lang_middleware))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_same_origin, is_trusted_host};
+
+    #[test]
+    fn only_loopback_hosts_are_trusted() {
+        assert!(is_trusted_host("127.0.0.1:8787", 8787));
+        assert!(is_trusted_host("localhost:8787", 8787));
+        assert!(is_trusted_host("LOCALHOST:8787", 8787));
+        assert!(is_trusted_host("[::1]:8787", 8787));
+        // The desktop health probe uses HTTP/1.0 with no port.
+        assert!(is_trusted_host("localhost", 8787));
+
+        assert!(!is_trusted_host("evil.example:8787", 8787));
+        assert!(!is_trusted_host("127.0.0.1.evil.example:8787", 8787));
+        assert!(!is_trusted_host("127.0.0.1:9999", 8787));
+        assert!(!is_trusted_host("0.0.0.0:8787", 8787));
+        assert!(!is_trusted_host("", 8787));
+    }
+
+    #[test]
+    fn state_changing_requests_must_match_the_page_origin() {
+        assert!(is_same_origin("http://127.0.0.1:8787", "127.0.0.1:8787"));
+        assert!(is_same_origin(
+            "https://192.168.1.5:8787",
+            "192.168.1.5:8787"
+        ));
+        assert!(is_same_origin("http://[::1]:8787", "[::1]:8787"));
+        assert!(is_same_origin("http://localhost:8787", "localhost:8787"));
+
+        assert!(!is_same_origin(
+            "http://evil.example:8787",
+            "127.0.0.1:8787"
+        ));
+        assert!(!is_same_origin("null", "127.0.0.1:8787"));
+        assert!(!is_same_origin("http://127.0.0.1:9999", "127.0.0.1:8787"));
+        assert!(!is_same_origin("http://127.0.0.1:8787", "127.0.0.1"));
+    }
 }

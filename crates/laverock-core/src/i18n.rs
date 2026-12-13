@@ -261,6 +261,9 @@ messages! {
           zh: "未配对的设备，请先在电脑上扫码配对。" },
     LoopbackOnly = "loopback_only"
         { en: "This action is only available on the computer.", zh: "该操作只能在电脑端进行。" },
+    UntrustedOrigin = "untrusted_origin"
+        { en: "This request did not come from the Laverock page; reload it and try again.",
+          zh: "该请求不是从 Laverock 页面发出的；请刷新页面后重试。" },
     LanUnavailable = "lan_unavailable"
         { en: "Enable LAN access first and make sure the computer is online.",
           zh: "请先开启局域网访问，并确认电脑已连接到网络。" },
