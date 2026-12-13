@@ -1420,6 +1420,37 @@ impl AudioCppEngine {
         Ok(port)
     }
 
+    /// A stable, filename-safe key for this engine's resident server.
+    ///
+    /// The family alone is not enough: two models of the same family (for
+    /// example two user manifests of one kind) would share a directory and
+    /// overwrite each other's `server.json` while starting. Hashing the
+    /// engine id and the resolved model path keeps them apart.
+    fn resident_key(&self) -> String {
+        // FNV-1a. Only needs to separate the engines alive in one process,
+        // so stability across builds does not matter.
+        let model = std::path::absolute(&self.model).unwrap_or_else(|_| self.model.clone());
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let model = model.to_string_lossy();
+        let bytes = self.id.bytes().chain([0]).chain(model.bytes());
+        for byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!("{hash:016x}")
+    }
+
+    /// Directory holding this engine's resident server config. Each engine
+    /// owns its own, so stopping one never removes another's files.
+    fn resident_dir(&self) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "laverock-acsrv-{}-{}-{}",
+            self.family.cli_name(),
+            std::process::id(),
+            self.resident_key()
+        ))
+    }
+
     /// Start the server if it is not running and wait until it answers.
     fn ensure_server(&self) -> Result<u16> {
         let mut guard = self.resident.lock().expect("resident lock poisoned");
@@ -1438,11 +1469,7 @@ impl AudioCppEngine {
             .as_ref()
             .ok_or_else(|| CoreError::Synth("audiocpp_server is not installed".into()))?;
         let port = Self::free_port()?;
-        let dir = std::env::temp_dir().join(format!(
-            "laverock-acsrv-{}-{}",
-            self.family.cli_name(),
-            std::process::id()
-        ));
+        let dir = self.resident_dir();
         std::fs::create_dir_all(&dir).map_err(CoreError::from)?;
         let config = dir.join("server.json");
         std::fs::write(&config, self.server_config(port).to_string()).map_err(CoreError::from)?;
@@ -1828,6 +1855,30 @@ mod tests {
             "failed synthesis left its temp directory: {}",
             tmp.display()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_family_models_use_separate_resident_dirs() {
+        let dir = args_dir("resident-keys");
+        let first = fixture(&dir, "dots");
+        std::fs::write(dir.join("other.gguf"), b"x").unwrap();
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "id": "dots-other",
+            "kind": "dots",
+            "name": "other",
+            "dots": { "binary": "fake_cli.sh", "model": "other.gguf", "backend": "cpu" }
+        }))
+        .unwrap();
+        let second = AudioCppEngine::build(&dir, &manifest, Family::Dots).unwrap();
+
+        assert_ne!(
+            first.resident_dir(),
+            second.resident_dir(),
+            "two models of one family must not share a resident server directory"
+        );
+        // The key is stable for the same engine.
+        assert_eq!(first.resident_dir(), first.resident_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
