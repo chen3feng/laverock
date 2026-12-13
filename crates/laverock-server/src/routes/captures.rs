@@ -1,22 +1,28 @@
 //! Recording library: independent takes used to build voices.
 
 use axum::{
-    extract::{Multipart, Path, Query, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 
-use super::{subtitle_response, ApiError, AppState};
+use super::{multipart_error, subtitle_response, ApiError, AppState};
 use crate::{
     captures::{CaptureMeta, CaptureView},
+    reference::MAX_REFERENCE_BODY_BYTES,
     subtitles,
 };
 
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/captures", get(list_captures).post(create_capture))
+        .route(
+            "/api/captures",
+            get(list_captures)
+                .post(create_capture)
+                .layer(DefaultBodyLimit::max(MAX_REFERENCE_BODY_BYTES)),
+        )
         .route("/api/captures/dedupe", post(dedupe_captures))
         .route("/api/enhance", get(enhance_status))
         .route(
@@ -46,7 +52,7 @@ async fn create_capture(
     while let Some(field) = multipart
         .next_field()
         .await
-        .map_err(|e| ApiError::bad_request(format!("malformed multipart: {e}")))?
+        .map_err(|e| multipart_error("malformed multipart", e))?
     {
         match field.name() {
             Some("name") => {
@@ -74,7 +80,7 @@ async fn create_capture(
                     field
                         .bytes()
                         .await
-                        .map_err(|e| ApiError::bad_request(format!("bad audio upload: {e}")))?
+                        .map_err(|e| multipart_error("bad audio upload", e))?
                         .to_vec(),
                 );
             }

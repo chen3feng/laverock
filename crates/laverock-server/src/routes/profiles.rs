@@ -8,15 +8,21 @@ use axum::{
     Json, Router,
 };
 
-use super::{request_lang, ApiError, AppState};
+use super::{multipart_error, request_lang, ApiError, AppState};
 use crate::profiles::{
     self, ImportReport, ImportStrategy, ProfileMeta, ProfileView, MAX_REFERENCE_SECS,
 };
+use crate::reference::MAX_REFERENCE_BODY_BYTES;
 use laverock_core::i18n::{Key, Message};
 
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/profiles", get(list_profiles).post(create_profile))
+        .route(
+            "/api/profiles",
+            get(list_profiles)
+                .post(create_profile)
+                .layer(DefaultBodyLimit::max(MAX_REFERENCE_BODY_BYTES)),
+        )
         .route(
             "/api/profiles/import",
             post(import_profile).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
@@ -25,7 +31,8 @@ pub(crate) fn router() -> Router<AppState> {
             "/api/profiles/{id}",
             delete(delete_profile)
                 .post(update_profile)
-                .put(update_profile),
+                .put(update_profile)
+                .layer(DefaultBodyLimit::max(MAX_REFERENCE_BODY_BYTES)),
         )
         .route("/api/profiles/{id}/audio", get(profile_audio))
         .route("/api/profiles/{id}/captures", post(set_profile_captures))
@@ -54,7 +61,7 @@ async fn create_profile(
     while let Some(field) = multipart
         .next_field()
         .await
-        .map_err(|e| ApiError::bad_request(format!("malformed multipart: {e}")))?
+        .map_err(|e| multipart_error("malformed multipart", e))?
     {
         match field.name() {
             Some("name") => {
@@ -108,7 +115,7 @@ async fn create_profile(
                     field
                         .bytes()
                         .await
-                        .map_err(|e| ApiError::bad_request(format!("bad prompt upload: {e}")))?
+                        .map_err(|e| multipart_error("bad prompt upload", e))?
                         .to_vec(),
                 );
             }
@@ -198,7 +205,7 @@ async fn update_profile(
     while let Some(field) = multipart
         .next_field()
         .await
-        .map_err(|e| ApiError::bad_request(format!("malformed multipart: {e}")))?
+        .map_err(|e| multipart_error("malformed multipart", e))?
     {
         match field.name() {
             Some("name") => {
@@ -251,7 +258,7 @@ async fn update_profile(
                 let bytes = field
                     .bytes()
                     .await
-                    .map_err(|e| ApiError::bad_request(format!("bad prompt upload: {e}")))?;
+                    .map_err(|e| multipart_error("bad prompt upload", e))?;
                 if !bytes.is_empty() {
                     wav = Some(bytes.to_vec());
                 }

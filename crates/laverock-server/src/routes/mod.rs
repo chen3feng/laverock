@@ -193,6 +193,23 @@ impl ApiError {
     }
 }
 
+/// Map a failed multipart read. A request that exceeded the route's
+/// `DefaultBodyLimit` gets the same "file too large" message as the
+/// store's own size check, instead of a misleading parse error.
+pub(crate) fn multipart_error(
+    label: &str,
+    e: axum::extract::multipart::MultipartError,
+) -> ApiError {
+    if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        return ApiError {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            message: laverock_core::i18n::Message::new(laverock_core::i18n::Key::ReferenceTooLarge)
+                .render(request_lang()),
+        };
+    }
+    ApiError::bad_request(format!("{label}: {e}"))
+}
+
 impl From<std::io::Error> for ApiError {
     fn from(err: std::io::Error) -> Self {
         error!(error = %err, "io error");
