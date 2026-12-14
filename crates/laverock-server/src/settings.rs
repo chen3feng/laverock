@@ -87,10 +87,14 @@ pub struct Settings {
 
 impl Settings {
     /// Environment variables handed to download scripts. Empty values
-    /// are omitted so the scripts' own defaults apply. `system_proxy` is
-    /// the proxy discovered by [`crate::proxy::system`] and is used only
-    /// in [`ProxyMode::System`].
-    pub fn download_env(&self, system_proxy: Option<&str>) -> Vec<(String, String)> {
+    /// are omitted so the scripts' own defaults apply. `system_proxy` and
+    /// `system_bypass` are the fields of [`crate::proxy::Discovery`] and
+    /// are used only in [`ProxyMode::System`].
+    pub fn download_env(
+        &self,
+        system_proxy: Option<&str>,
+        system_bypass: &[String],
+    ) -> Vec<(String, String)> {
         let mut env = Vec::new();
         let proxy = match self.proxy_mode {
             ProxyMode::System => system_proxy,
@@ -109,8 +113,13 @@ impl Settings {
             ] {
                 env.push((key.to_string(), proxy.to_string()));
             }
+            let bypass: &[String] = if self.proxy_mode == ProxyMode::System {
+                system_bypass
+            } else {
+                &[]
+            };
             for key in ["NO_PROXY", "no_proxy"] {
-                env.push((key.to_string(), no_proxy_value()));
+                env.push((key.to_string(), no_proxy_value(bypass)));
             }
         }
         if !self.hf_endpoint.is_empty() {
@@ -281,7 +290,7 @@ pub(crate) fn expand_home(path: &str) -> String {
 
 /// Keep any inherited exceptions, and always bypass loopback so a local
 /// mirror keeps working.
-fn no_proxy_value() -> String {
+fn no_proxy_value(system_bypass: &[String]) -> String {
     let inherited = std::env::var("NO_PROXY")
         .or_else(|_| std::env::var("no_proxy"))
         .unwrap_or_default();
@@ -290,12 +299,30 @@ fn no_proxy_value() -> String {
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .collect();
+    // The OS proxy settings' own bypass list (Windows `ProxyOverride`,
+    // macOS exceptions) must reach curl, or a mirror on the intranet
+    // would be requested through the proxy that is meant to skip it.
+    parts.extend(
+        system_bypass
+            .iter()
+            .map(String::as_str)
+            .filter(|p| !p.is_empty()),
+    );
     for extra in ["127.0.0.1", "localhost"] {
         if !parts.iter().any(|part| part.eq_ignore_ascii_case(extra)) {
             parts.push(extra);
         }
     }
-    parts.join(",")
+    let mut seen = Vec::new();
+    for part in parts {
+        if !seen
+            .iter()
+            .any(|kept: &&str| kept.eq_ignore_ascii_case(part))
+        {
+            seen.push(part);
+        }
+    }
+    seen.join(",")
 }
 
 pub struct SettingsStore {
@@ -433,7 +460,7 @@ mod tests {
 
     #[test]
     fn empty_settings_produce_no_env() {
-        assert!(Settings::default().download_env(None).is_empty());
+        assert!(Settings::default().download_env(None, &[]).is_empty());
     }
 
     #[test]
@@ -465,7 +492,7 @@ mod tests {
             pronunciations: String::new(),
             update_channel: UpdateChannel::default(),
         };
-        let env = settings.download_env(None);
+        let env = settings.download_env(None, &[]);
         let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
         assert_eq!(get("HTTPS_PROXY"), Some("http://127.0.0.1:10808"));
         assert_eq!(get("https_proxy"), Some("http://127.0.0.1:10808"));
@@ -480,9 +507,36 @@ mod tests {
 
     #[test]
     fn system_mode_uses_detected_proxy() {
-        let env = Settings::default().download_env(Some("socks5h://127.0.0.1:7890"));
+        let env = Settings::default().download_env(Some("socks5h://127.0.0.1:7890"), &[]);
         let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
         assert_eq!(get("all_proxy"), Some("socks5h://127.0.0.1:7890"));
+    }
+
+    #[test]
+    fn system_bypass_reaches_no_proxy() {
+        let env = Settings::default().download_env(
+            Some("http://proxy.corp:8080"),
+            &[".corp.example".to_string(), "10.0.0.0/8".to_string()],
+        );
+        let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        let no_proxy = get("no_proxy").expect("no_proxy set");
+        assert!(no_proxy.contains(".corp.example"), "{no_proxy}");
+        assert!(no_proxy.contains("10.0.0.0/8"), "{no_proxy}");
+
+        // A manual proxy does not inherit the system's bypass list.
+        let manual = Settings {
+            proxy_mode: ProxyMode::Manual,
+            proxy: "http://127.0.0.1:10808".into(),
+            ..Settings::default()
+        };
+        let env = manual.download_env(
+            Some("http://proxy.corp:8080"),
+            &[".corp.example".to_string()],
+        );
+        let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        assert!(!get("no_proxy")
+            .expect("no_proxy set")
+            .contains(".corp.example"));
     }
 
     #[test]
@@ -493,7 +547,7 @@ mod tests {
             ..Settings::default()
         };
         assert!(settings
-            .download_env(Some("http://127.0.0.1:7890"))
+            .download_env(Some("http://127.0.0.1:7890"), &[])
             .is_empty());
     }
 

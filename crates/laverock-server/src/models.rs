@@ -798,12 +798,14 @@ fn run_install(
     };
 
     let settings = settings.get();
-    let system_proxy = match settings.proxy_mode {
-        ProxyMode::System => proxy::system(),
-        ProxyMode::Manual | ProxyMode::Direct => None,
+    // Discover the system proxy and its bypass list once, only when the
+    // user asked to follow the system.
+    let system = match settings.proxy_mode {
+        ProxyMode::System => proxy::discover(),
+        ProxyMode::Manual | ProxyMode::Direct => proxy::Discovery::default(),
     };
     let download_proxy = match settings.proxy_mode {
-        ProxyMode::System => system_proxy.as_deref(),
+        ProxyMode::System => system.proxy.as_deref(),
         ProxyMode::Manual => Some(settings.proxy.as_str()).filter(|p| !p.is_empty()),
         ProxyMode::Direct => None,
     };
@@ -849,7 +851,7 @@ fn run_install(
     for (key, value) in &entry.env {
         cmd.env(key, value);
     }
-    for (key, value) in settings.download_env(system_proxy.as_deref()) {
+    for (key, value) in settings.download_env(system.proxy.as_deref(), &system.bypass) {
         cmd.env(key, value);
     }
     if settings.proxy_mode == ProxyMode::Direct {
@@ -860,7 +862,7 @@ fn run_install(
         }
     }
 
-    let network = match (&settings.proxy_mode, &system_proxy) {
+    let network = match (&settings.proxy_mode, &system.proxy) {
         (ProxyMode::System, Some(addr)) => format!("跟随系统代理 {addr}"),
         (ProxyMode::System, None) => "直连（未检测到系统代理）".to_string(),
         (ProxyMode::Manual, _) => format!("手动代理 {}", settings.proxy),
