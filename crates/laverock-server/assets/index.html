@@ -1951,6 +1951,14 @@ addI18n({
     'models.show_details': '展开详情', 'models.hide_details': '收起详情',
     'models.license': '许可证', 'models.noncommercial': '非商用',
     'models.memory_required': '需要约 {gb} GB 内存',
+    'models.update_available': '可更新',
+    'models.update': '更新', 'models.reinstall': '重新安装',
+    'models.reinstall_confirm': '将重新运行安装脚本，覆盖 {model} 的现有文件；已下载的压缩包会复用。继续？',
+    'models.verify': '校验',
+    'models.verify_ok': '校验通过：{count} 个文件完整。',
+    'models.verify_failed': '校验发现 {count} 个文件缺失或大小不符：{files}',
+    'models.verify_no_record': '该模型安装于旧版本，没有校验记录；重新安装后可校验文件完整性。',
+    'models.verify_error': '校验失败：',
   },
   en: {
     'models.title': 'Models',
@@ -1972,6 +1980,14 @@ addI18n({
     'models.show_details': 'Show details', 'models.hide_details': 'Hide details',
     'models.license': 'License', 'models.noncommercial': 'Non-commercial',
     'models.memory_required': 'Needs about {gb} GB of memory',
+    'models.update_available': 'Update available',
+    'models.update': 'Update', 'models.reinstall': 'Reinstall',
+    'models.reinstall_confirm': 'The installer will run again over the existing files of {model}; cached archives are reused. Continue?',
+    'models.verify': 'Verify',
+    'models.verify_ok': 'Verified {count} files; all are present.',
+    'models.verify_failed': '{count} files are missing or changed: {files}',
+    'models.verify_no_record': 'This copy predates file verification; reinstall it to record a baseline.',
+    'models.verify_error': 'Verification failed: ',
   },
 });
 
@@ -6299,6 +6315,8 @@ function engineAsModel(engine) {
     resident: !!engine.resident,
     memory_bytes: engine.memory_bytes ?? null,
     problem: null,
+    update_available: false,
+    recorded: false,
     engine_id: engine.id,
     job: null,
     manual: true,
@@ -6439,9 +6457,11 @@ function modelCard(model, installed, readonly) {
       <span class="model-head">
         <b>${esc(model.name)}</b>
         ${installed
-          ? `<span class="pill ${stale ? 'warn' : 'ok'}">${stale
+          ? `<span class="pill ${stale || model.update_available ? 'warn' : 'ok'}">${stale
             ? (t("ui.needs_update"))
-            : t('models.installed')}</span>`
+            : model.update_available
+              ? t('models.update_available')
+              : t('models.installed')}</span>`
           : ''}
         <span class="chev" aria-hidden="true"></span>
       </span>
@@ -6483,9 +6503,13 @@ function modelCard(model, installed, readonly) {
   }
 
   const actions = el.querySelector('.model-actions');
-  if (installed && !stale) {
+  if (installed && !stale && !running) {
     if (MODEL_TASK_PAGE[modelTask(model)]) actions.appendChild(useButton(model));
     if (modelLoaded(model, engine)) actions.appendChild(unloadButton(model));
+    actions.appendChild(verifyButton(model));
+    // A changed installer means the copy may miss fixes; the same button
+    // also repairs files a verify found missing.
+    actions.appendChild(reinstallButton(model));
     actions.appendChild(deleteButton(model));
     return el;
   }
@@ -6569,6 +6593,56 @@ function unloadButton(model) {
   return btn;
 }
 
+// Compare the installed files with the baseline recorded at install time
+// and report missing or size-changed files by name.
+function verifyButton(model) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'ghost small';
+  btn.textContent = t('models.verify');
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      const report = await api(`/api/models/${encodeURIComponent(model.id)}/verify`, { method: 'POST' });
+      if (!report.recorded) {
+        toast(t('models.verify_no_record'), true);
+        return;
+      }
+      if (report.ok) {
+        toast(t('models.verify_ok', { count: report.checked }));
+        return;
+      }
+      const files = [...(report.missing || []), ...(report.changed || [])];
+      const shown = files.slice(0, 4).join(', ') + (files.length > 4 ? ', …' : '');
+      toast(t('models.verify_failed', { count: files.length, files: shown }), true);
+    } catch (e) {
+      toast(t('models.verify_error') + e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  return btn;
+}
+
+// Re-run the installer over the installed copy: a model update when the
+// installer changed, a repair when verify found damage.
+function reinstallButton(model) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = model.update_available ? 'small' : 'ghost small';
+  const label = () => (model.update_available ? t('models.update') : t('models.reinstall'));
+  btn.textContent = label();
+  btn.onclick = async () => {
+    const ok = await confirmAction(
+      t('models.reinstall_confirm', { model: model.name }),
+      { title: label(), okText: label() },
+    );
+    if (!ok) return;
+    await installModel(model.id, true);
+  };
+  return btn;
+}
+
 // Deleting removes files from disk, so it goes through the same
 // confirmation dialog as the other destructive actions.
 function deleteButton(model) {
@@ -6617,9 +6691,13 @@ function cancelInstallButton(model) {
   return btn;
 }
 
-async function installModel(id) {
+async function installModel(id, force = false) {
   try {
-    await api(`/api/models/${encodeURIComponent(id)}/install`, { method: 'POST' });
+    await api(`/api/models/${encodeURIComponent(id)}/install`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force }),
+    });
   } catch (e) {
     toast((t("ui.could_not_start_the_install")) + e.message, true);
     return;

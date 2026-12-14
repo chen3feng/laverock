@@ -320,12 +320,24 @@ async function main() {
 
     const sttCard = page.locator('.model-card', { hasText: 'SenseVoice' }).first();
     assert.equal(
-      await sttCard.locator('.model-actions button').count(), 1,
-      'a transcription model has no workspace yet, so only Delete is offered',
+      await sttCard.getByRole('button', { name: /^(Use|使用)$/ }).count(), 0,
+      'a transcription model has no workspace yet, so no Use button is offered',
     );
+    const verifyBtn = sttCard.getByRole('button', { name: /^(Verify|校验)$/ });
+    assert.equal(await verifyBtn.count(), 1, 'an installed model offers Verify');
+    const [verifyResponse] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().endsWith('/verify') && r.request().method() === 'POST',
+        { timeout: 30_000 },
+      ),
+      verifyBtn.click(),
+    ]);
+    assert.ok(verifyResponse.ok(), `verify -> HTTP ${verifyResponse.status()}`);
+    assert.equal(typeof (await verifyResponse.json()).recorded, 'boolean');
+    pass('installed model verified against its file baseline');
 
     const zipCard = page.locator('.model-card', { hasText: 'ZipVoice' }).first();
-    const unloadBtn = zipCard.locator('.model-actions button.ghost.small:not(.danger)').first();
+    const unloadBtn = zipCard.getByRole('button', { name: /^(Unload|卸载)$/ });
     assert.equal(await unloadBtn.count(), 1, 'a loaded model offers Unload');
     await unloadBtn.click();
     await unloadBtn.waitFor({ state: 'detached', timeout: 30_000 });

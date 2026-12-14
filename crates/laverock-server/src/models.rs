@@ -34,6 +34,50 @@ use std::{
 const LOG_LIMIT: usize = 24_000;
 const LOG_TAIL: usize = 6_000;
 
+/// Written into a model directory after a successful install; the Models
+/// page compares it against the installer to offer "verify" and "update".
+const INSTALL_RECORD: &str = ".laverock-install.json";
+
+/// A baseline of the files an install left behind, plus the recipe that
+/// produced them. `files` maps relative paths (always `/` separated) to
+/// sizes; hashes would cost minutes on multi-gigabyte weights, while sizes
+/// catch the realistic damage: deleted or truncated files.
+#[derive(Debug, Serialize, Deserialize)]
+struct InstallRecord {
+    /// Format version, so a later schema can be told apart.
+    #[serde(default = "record_version")]
+    version: u32,
+    /// File name of the installer script that produced the model.
+    #[serde(default)]
+    script: String,
+    /// SHA-256 of that script, i.e. the install recipe's version.
+    #[serde(default)]
+    script_sha256: String,
+    #[serde(default)]
+    installed_at: u64,
+    #[serde(default)]
+    files: BTreeMap<String, u64>,
+}
+
+fn record_version() -> u32 {
+    1
+}
+
+/// Result of checking an installed model against its recorded baseline.
+#[derive(Debug, Serialize)]
+pub struct VerifyReport {
+    /// False for installs from before records existed; the caller then
+    /// suggests reinstalling instead of claiming the files are fine.
+    pub recorded: bool,
+    pub ok: bool,
+    /// Number of recorded files that were compared.
+    pub checked: usize,
+    /// Recorded files that no longer exist.
+    pub missing: Vec<String>,
+    /// Recorded files whose size changed (truncated or replaced).
+    pub changed: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct CatalogEntry {
     id: String,
@@ -184,6 +228,12 @@ pub struct ModelView {
     /// Set when the installed directory exists but cannot be used (old
     /// runner layout, unparsable manifest): the UI offers a reinstall.
     pub problem: Option<String>,
+    /// The installer changed after this copy was installed, so the model
+    /// may be missing fixes the current script would apply.
+    pub update_available: bool,
+    /// Whether a file baseline exists for "verify"; installs made before
+    /// records existed have none.
+    pub recorded: bool,
     pub engine_id: Option<String>,
     /// True for directories discovered on disk that have no catalog row
     /// (manual installs, or a model from a retired runner). Their card
@@ -338,6 +388,17 @@ impl ModelService {
                 known.push(entry.dir.clone());
             }
             let info = engine_id.as_ref().and_then(|id| by_id.get(id));
+            // A record means this copy was installed by the server, and its
+            // recipe hash tells whether the installer has moved on since.
+            let record = dir.as_ref().and_then(|dir| read_install_record(dir));
+            let recorded = record.is_some();
+            let update_available = installed
+                && record.as_ref().is_some_and(|record| {
+                    self.scripts_dir
+                        .as_ref()
+                        .and_then(|scripts| script_sha256(&scripts.join(&entry.script)))
+                        .is_some_and(|hash| hash != record.script_sha256)
+                });
             models.push(ModelView {
                 id: entry.id.clone(),
                 dir: entry.dir.clone(),
@@ -362,6 +423,8 @@ impl ModelService {
                 resident: info.is_some_and(|engine| engine.resident),
                 memory_bytes: info.and_then(memory),
                 problem,
+                update_available,
+                recorded,
                 engine_id,
                 manual: false,
                 job: jobs.get(&entry.id).map(|job| JobView::localized(job, lang)),
@@ -406,6 +469,9 @@ impl ModelService {
                 resident: engine.resident,
                 memory_bytes,
                 problem: manifest_problem(&dir.join("engine.json"), lang),
+                // A manual install has no catalog installer to update to.
+                update_available: false,
+                recorded: dir.join(INSTALL_RECORD).is_file(),
                 engine_id: Some(engine.id.clone()),
                 manual: true,
                 job: None,
@@ -421,7 +487,9 @@ impl ModelService {
 
     /// Start a download in the background. Progress is polled through
     /// `list()`; the engine registry is reloaded when the script exits 0.
-    pub fn install(&self, id: &str) -> Result<()> {
+    /// `force` re-runs the installer over a healthy copy, which is how the
+    /// UI applies a model update or repairs a verified-damaged one.
+    pub fn install(&self, id: &str, force: bool) -> Result<()> {
         let entry = catalog()
             .iter()
             .find(|e| e.id == id)
@@ -472,11 +540,19 @@ impl ModelService {
         // VoxCPM2 layout from the retired llama.cpp runner) may be
         // reinstalled in place — the script rewrites engine.json.
         if let Some(dir) = self.find_model_dir(&entry.dir) {
-            let manifest_path = dir.join("engine.json");
-            if manifest_path.is_file() && manifest_problem(&manifest_path, "en").is_none() {
-                return Err(CoreError::UserError(
-                    i18n::Message::new(Key::AlreadyInstalled).arg("model", &entry.name),
-                ));
+            if force {
+                // Release a loaded engine first: on Windows the installer
+                // cannot replace files the running engine keeps open.
+                if let Some(engine_id) = read_engine_id(&dir.join("engine.json")) {
+                    self.manager.unload(&engine_id);
+                }
+            } else {
+                let manifest_path = dir.join("engine.json");
+                if manifest_path.is_file() && manifest_problem(&manifest_path, "en").is_none() {
+                    return Err(CoreError::UserError(
+                        i18n::Message::new(Key::AlreadyInstalled).arg("model", &entry.name),
+                    ));
+                }
             }
         }
 
@@ -549,6 +625,39 @@ impl ModelService {
                 i18n::Message::new(Key::UnknownModel).arg("model", id),
             )),
         }
+    }
+
+    /// Check an installed model's files against the baseline recorded at
+    /// install time. Stops (rather than starts a job): it only stats files.
+    pub fn verify(&self, id: &str) -> Result<VerifyReport> {
+        let (dir, name) = match catalog().iter().find(|entry| entry.id == id) {
+            Some(entry) => match self.find_model_dir(&entry.dir) {
+                Some(dir) => (dir, entry.name.clone()),
+                None => {
+                    return Err(CoreError::UserError(
+                        i18n::Message::new(Key::ModelNotInstalled).arg("model", &entry.name),
+                    ))
+                }
+            },
+            // Manual installs are addressed by engine id.
+            None => match self.model_dir(id) {
+                Some(dir) => (dir, id.to_string()),
+                None => {
+                    return Err(CoreError::UserError(
+                        i18n::Message::new(Key::UnknownModel).arg("model", id),
+                    ))
+                }
+            },
+        };
+        let report = verify_install(&dir);
+        tracing::debug!(
+            model = %name,
+            checked = report.checked,
+            missing = report.missing.len(),
+            changed = report.changed.len(),
+            "verified model files"
+        );
+        Ok(report)
     }
 
     /// Delete an installed model. The engine is unloaded first, because a
@@ -970,6 +1079,15 @@ fn run_install(
         Ok(Ended::Exited(status)) if status.success() => {
             set_progress(&jobs, &entry.id, Some("安装完成".to_string()), Some(100.0));
             append_log(&jobs, &entry.id, "\n安装完成。\n");
+            // The record is what "verify" and "update available" compare
+            // against; failing to write it must not fail the install.
+            if let Err(e) = write_install_record(&entry, &script, &models_root) {
+                append_log(
+                    &jobs,
+                    &entry.id,
+                    &format!("无法写入安装记录（不影响使用）：{e}\n"),
+                );
+            }
             match manager.reload() {
                 Ok(count) => append_log(
                     &jobs,
@@ -1172,6 +1290,111 @@ fn installed_at(manifest: &Path) -> Option<u64> {
         .duration_since(UNIX_EPOCH)
         .ok()
         .map(|d| d.as_secs())
+}
+
+/// Hex SHA-256 of a file; `None` when it cannot be read.
+fn script_sha256(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(format!("{:x}", Sha256::digest(bytes)))
+}
+
+/// Read the record a server install left in `dir`, if any. A record from a
+/// newer server (unsupported schema) is treated as absent.
+fn read_install_record(dir: &Path) -> Option<InstallRecord> {
+    let raw = std::fs::read_to_string(dir.join(INSTALL_RECORD)).ok()?;
+    let record: InstallRecord = serde_json::from_str(&raw).ok()?;
+    (record.version <= record_version()).then_some(record)
+}
+
+/// Write the install record: every file the installer left, its size, and
+/// the installer's hash. Called once, after the script exited 0.
+fn write_install_record(entry: &CatalogEntry, script: &Path, models_root: &Path) -> Result<()> {
+    let dir = models_root.join(&entry.dir);
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let Some(script_sha256) = script_sha256(script) else {
+        return Ok(());
+    };
+    let record = InstallRecord {
+        version: record_version(),
+        script: entry.script.clone(),
+        script_sha256,
+        installed_at: now_secs(),
+        files: collect_model_files(&dir),
+    };
+    let encoded = serde_json::to_vec_pretty(&record)
+        .map_err(|e| CoreError::Synth(format!("无法编码安装记录：{e}")))?;
+    let path = dir.join(INSTALL_RECORD);
+    let tmp = dir.join(format!("{INSTALL_RECORD}.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, encoded)
+        .and_then(|_| std::fs::rename(&tmp, &path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            CoreError::Synth(format!("无法写入安装记录：{e}"))
+        })
+}
+
+/// Relative path -> size for every file under a model directory, excluding
+/// the record itself. Paths use `/` on every platform so a record written
+/// on one OS stays readable on another.
+fn collect_model_files(root: &Path) -> BTreeMap<String, u64> {
+    fn walk(base: &Path, dir: &Path, files: &mut BTreeMap<String, u64>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                walk(base, &path, files);
+            } else if meta.is_file() {
+                let Ok(rel) = path.strip_prefix(base) else {
+                    continue;
+                };
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                if rel != INSTALL_RECORD {
+                    files.insert(rel, meta.len());
+                }
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    walk(root, root, &mut files);
+    files
+}
+
+/// Compare a model directory with its record. Without a record the check
+/// cannot claim completeness; the caller tells the user to reinstall.
+fn verify_install(dir: &Path) -> VerifyReport {
+    let Some(record) = read_install_record(dir) else {
+        return VerifyReport {
+            recorded: false,
+            ok: true,
+            checked: 0,
+            missing: Vec::new(),
+            changed: Vec::new(),
+        };
+    };
+    let mut missing = Vec::new();
+    let mut changed = Vec::new();
+    for (rel, size) in &record.files {
+        match std::fs::metadata(dir.join(rel)) {
+            Ok(meta) if meta.is_file() && meta.len() == *size => {}
+            Ok(meta) if meta.is_file() => changed.push(rel.clone()),
+            Ok(_) => changed.push(rel.clone()),
+            Err(_) => missing.push(rel.clone()),
+        }
+    }
+    VerifyReport {
+        recorded: true,
+        ok: missing.is_empty() && changed.is_empty(),
+        checked: record.files.len(),
+        missing,
+        changed,
+    }
 }
 
 /// Why the catalog excludes this model on the current OS, if it does.
@@ -2378,6 +2601,100 @@ mod tests {
             .unwrap();
         assert!(!entry.installed);
         assert_eq!(entry.problem, None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn temp_models(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "laverock-record-test-{name}-{}-{}",
+            std::process::id(),
+            now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn verify_reports_missing_and_resized_files_by_name() {
+        let base = temp_models("verify");
+        let models = base.join("models");
+        let scripts = base.join("scripts");
+        let dir = models.join("enhance");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(dir.join("bs-roformer.gguf"), b"weights").unwrap();
+        std::fs::write(dir.join("sub/extra.bin"), b"abc").unwrap();
+        let script = scripts.join("download-enhance.sh");
+        std::fs::write(&script, b"echo v1\n").unwrap();
+        let entry = catalog()
+            .iter()
+            .find(|e| e.id == "enhance")
+            .cloned()
+            .expect("enhance is cataloged");
+
+        // No baseline yet: verification cannot claim anything.
+        assert!(!verify_install(&dir).recorded);
+
+        write_install_record(&entry, &script, &models).unwrap();
+        let report = verify_install(&dir);
+        assert!(report.recorded && report.ok, "{report:?}");
+        assert_eq!(report.checked, 2);
+
+        std::fs::remove_file(dir.join("bs-roformer.gguf")).unwrap();
+        std::fs::write(dir.join("sub/extra.bin"), b"ab").unwrap();
+        let report = verify_install(&dir);
+        assert!(!report.ok);
+        assert_eq!(report.missing, vec!["bs-roformer.gguf"]);
+        assert_eq!(report.changed, vec!["sub/extra.bin"]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_changed_installer_marks_the_copy_for_update() {
+        let base = temp_models("update");
+        let models = base.join("models");
+        let scripts = base.join("scripts");
+        let dir = models.join("enhance");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(dir.join("bs-roformer.gguf"), b"weights").unwrap();
+        let script = scripts.join("download-enhance.sh");
+        std::fs::write(&script, b"echo v1\n").unwrap();
+        let entry = catalog()
+            .iter()
+            .find(|e| e.id == "enhance")
+            .cloned()
+            .expect("enhance is cataloged");
+        write_install_record(&entry, &script, &models).unwrap();
+
+        let settings = Arc::new(SettingsStore::open(&base).unwrap());
+        let manager = Arc::new(EngineManager::open(&models).unwrap());
+        let service = ModelService::new_multi(
+            vec![models.clone()],
+            None,
+            Some(scripts.clone()),
+            settings,
+            manager,
+        );
+        let view = |service: &ModelService| {
+            service
+                .list("en")
+                .models
+                .into_iter()
+                .find(|m| m.id == "enhance")
+                .expect("the enhance pack is cataloged")
+        };
+        let before = view(&service);
+        assert!(before.recorded);
+        assert!(!before.update_available);
+
+        std::fs::write(&script, b"echo v2\n").unwrap();
+        let after = view(&service);
+        assert!(
+            after.update_available,
+            "a changed installer means the copy can be updated"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

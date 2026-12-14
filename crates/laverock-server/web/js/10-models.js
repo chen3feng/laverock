@@ -44,6 +44,8 @@ function engineAsModel(engine) {
     resident: !!engine.resident,
     memory_bytes: engine.memory_bytes ?? null,
     problem: null,
+    update_available: false,
+    recorded: false,
     engine_id: engine.id,
     job: null,
     manual: true,
@@ -184,9 +186,11 @@ function modelCard(model, installed, readonly) {
       <span class="model-head">
         <b>${esc(model.name)}</b>
         ${installed
-          ? `<span class="pill ${stale ? 'warn' : 'ok'}">${stale
+          ? `<span class="pill ${stale || model.update_available ? 'warn' : 'ok'}">${stale
             ? (t("ui.needs_update"))
-            : t('models.installed')}</span>`
+            : model.update_available
+              ? t('models.update_available')
+              : t('models.installed')}</span>`
           : ''}
         <span class="chev" aria-hidden="true"></span>
       </span>
@@ -228,9 +232,13 @@ function modelCard(model, installed, readonly) {
   }
 
   const actions = el.querySelector('.model-actions');
-  if (installed && !stale) {
+  if (installed && !stale && !running) {
     if (MODEL_TASK_PAGE[modelTask(model)]) actions.appendChild(useButton(model));
     if (modelLoaded(model, engine)) actions.appendChild(unloadButton(model));
+    actions.appendChild(verifyButton(model));
+    // A changed installer means the copy may miss fixes; the same button
+    // also repairs files a verify found missing.
+    actions.appendChild(reinstallButton(model));
     actions.appendChild(deleteButton(model));
     return el;
   }
@@ -314,6 +322,56 @@ function unloadButton(model) {
   return btn;
 }
 
+// Compare the installed files with the baseline recorded at install time
+// and report missing or size-changed files by name.
+function verifyButton(model) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'ghost small';
+  btn.textContent = t('models.verify');
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      const report = await api(`/api/models/${encodeURIComponent(model.id)}/verify`, { method: 'POST' });
+      if (!report.recorded) {
+        toast(t('models.verify_no_record'), true);
+        return;
+      }
+      if (report.ok) {
+        toast(t('models.verify_ok', { count: report.checked }));
+        return;
+      }
+      const files = [...(report.missing || []), ...(report.changed || [])];
+      const shown = files.slice(0, 4).join(', ') + (files.length > 4 ? ', …' : '');
+      toast(t('models.verify_failed', { count: files.length, files: shown }), true);
+    } catch (e) {
+      toast(t('models.verify_error') + e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  return btn;
+}
+
+// Re-run the installer over the installed copy: a model update when the
+// installer changed, a repair when verify found damage.
+function reinstallButton(model) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = model.update_available ? 'small' : 'ghost small';
+  const label = () => (model.update_available ? t('models.update') : t('models.reinstall'));
+  btn.textContent = label();
+  btn.onclick = async () => {
+    const ok = await confirmAction(
+      t('models.reinstall_confirm', { model: model.name }),
+      { title: label(), okText: label() },
+    );
+    if (!ok) return;
+    await installModel(model.id, true);
+  };
+  return btn;
+}
+
 // Deleting removes files from disk, so it goes through the same
 // confirmation dialog as the other destructive actions.
 function deleteButton(model) {
@@ -362,9 +420,13 @@ function cancelInstallButton(model) {
   return btn;
 }
 
-async function installModel(id) {
+async function installModel(id, force = false) {
   try {
-    await api(`/api/models/${encodeURIComponent(id)}/install`, { method: 'POST' });
+    await api(`/api/models/${encodeURIComponent(id)}/install`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force }),
+    });
   } catch (e) {
     toast((t("ui.could_not_start_the_install")) + e.message, true);
     return;

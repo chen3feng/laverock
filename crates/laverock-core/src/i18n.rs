@@ -273,6 +273,8 @@ messages! {
         { en: "Unknown model: {model}", zh: "未知的模型：{model}" },
     AlreadyInstalled = "already_installed"
         { en: "{model} is already installed.", zh: "{model} 已经安装。" },
+    ModelNotInstalled = "model_not_installed"
+        { en: "{model} is not installed.", zh: "{model} 尚未安装。" },
     DownloadInProgress = "download_in_progress"
         { en: "This model is already downloading.", zh: "该模型正在下载中。" },
     ScriptsDirMissing = "scripts_dir_missing"
