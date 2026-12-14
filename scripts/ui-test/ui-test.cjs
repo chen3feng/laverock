@@ -341,6 +341,77 @@ async function main() {
     assert.equal(await page.$eval('#engine', (select) => select.value), engineId);
     pass('installed model opens its workspace with the model selected');
 
+    // -------------------------------------------------------------- settings
+    say('settings error handling');
+    await page.click('nav a[data-page="settings"]');
+    await page.waitForSelector('#page-settings.active');
+    await page.waitForSelector('#pairBtn', { state: 'attached' });
+
+    // A failed pairing request shows the status text. The old expression
+    // (`t(...) + body.error || res.statusText`) added "undefined" whenever
+    // the response carried no JSON error.
+    const failedPair = await page.evaluate(async () => {
+      const real = window.apiFetch;
+      window.apiFetch = async () => ({
+        ok: false,
+        status: 500,
+        statusText: 'Server Error',
+        json: async () => ({}),
+      });
+      try {
+        $('pairInfo').textContent = '';
+        await $('pairBtn').onclick();
+        return $('pairInfo').textContent;
+      } finally {
+        window.apiFetch = real;
+      }
+    });
+    assert.ok(failedPair.includes('Server Error'), `pair error text: ${failedPair}`);
+    assert.ok(!failedPair.includes('undefined'), `pair error text: ${failedPair}`);
+    pass('failed pairing shows the status');
+
+    // A successful pairing explains the phone prompt. A reference to an
+    // undefined `en` used to throw here and leave the hint empty.
+    const pairHint = await page.evaluate(async () => {
+      const real = window.apiFetch;
+      window.apiFetch = async () => ({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => ({
+          qr_svg: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+          code: '123456',
+          fingerprint: 'ab'.repeat(32),
+        }),
+      });
+      try {
+        $('pairHint').textContent = '';
+        await $('pairBtn').onclick();
+        return $('pairHint').textContent;
+      } finally {
+        window.apiFetch = real;
+      }
+    });
+    assert.ok(
+      pairHint.includes('Scan the code') || pairHint.includes('手机扫码'),
+      `pair hint: ${pairHint}`,
+    );
+    pass('pairing hint explains the phone prompt');
+
+    // Dismissing the save panel is not a save; callers must not report
+    // success on the `undefined` the old saveBlob returned.
+    const saved = await page.evaluate(async () => {
+      window.showSaveFilePicker = () =>
+        Promise.reject(Object.assign(new Error('cancel'), { name: 'AbortError' }));
+      try {
+        return await saveBlob(new Blob(['x']), 'x.txt');
+      } finally {
+        delete window.showSaveFilePicker;
+      }
+    });
+    assert.equal(saved, false, 'saveBlob reports a cancelled panel');
+    pass('cancelled save is not reported as saved');
+
     // -------------------------------------------------------------- captures
     say('captures');
     await page.click('nav a[data-page="captures"]');
@@ -710,6 +781,25 @@ async function main() {
     say('export -> import');
     await page.click('#exportVoicesBtn');
     await page.waitForSelector('#exportDialog.show');
+
+    // Dismissing the save panel keeps the dialog open and shows no
+    // "exported" toast; the old code reported success anyway.
+    await page.evaluate(() => {
+      window.showSaveFilePicker = () =>
+        Promise.reject(Object.assign(new Error('cancel'), { name: 'AbortError' }));
+      $('toast').hidden = true;
+    });
+    await page.click('#exportOk');
+    await page.waitForFunction(
+      () => !document.getElementById('exportOk').disabled,
+      null,
+      { timeout: 60_000 },
+    );
+    assert.ok(await page.isVisible('#exportDialog'), 'cancelled export keeps the dialog open');
+    assert.equal(await page.$eval('#toast', (el) => el.hidden), true, 'cancelled export shows no toast');
+    await page.evaluate(() => { delete window.showSaveFilePicker; });
+    pass('cancelled export is not reported as saved');
+
     const exported = await saveDownload(page, page.locator('#exportOk'), artifacts);
     assert.ok(fs.statSync(exported).size > 22, 'voice package is not empty');
     assert.equal(fs.readFileSync(exported).subarray(0, 2).toString(), 'PK', 'voice package is a zip');

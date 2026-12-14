@@ -74,7 +74,12 @@ $('exportOk').onclick = async () => {
     }
     const blob = await res.blob();
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    await saveBlob(blob, `voices-${stamp}.lvvoices.zip`);
+    // A dismissed save panel is not an export: leave the dialog open so
+    // the user can try again.
+    if (!(await saveBlob(blob, `voices-${stamp}.lvvoices.zip`))) {
+      btn.disabled = false;
+      return;
+    }
     closeExportDialog();
     toast(t("ui.voices_exported"));
   } catch (e) {

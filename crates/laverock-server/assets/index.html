@@ -3268,6 +3268,8 @@ let serverSettings = null;
 // 2. anchor download: desktop WKWebView forwards it to the native
 //    download hook (which shows the same kind of panel), plain browsers
 //    use their download directory with the suggested name.
+// Returns whether a file was saved: `false` when the user dismissed the
+// save panel, so callers do not report an export that never happened.
 async function saveBlob(blob, suggestedName) {
   if (window.showSaveFilePicker) {
     try {
@@ -3281,9 +3283,9 @@ async function saveBlob(blob, suggestedName) {
       const writable = await handle.createWritable();
       await writable.write(blob);
       await writable.close();
-      return;
+      return true;
     } catch (e) {
-      if (e && e.name === 'AbortError') return; // user cancelled the panel
+      if (e && e.name === 'AbortError') return false; // user cancelled the panel
       // fall through to the anchor path on any other failure
     }
   }
@@ -3295,6 +3297,7 @@ async function saveBlob(blob, suggestedName) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
+  return true;
 }
 
 function audioFileName(ext, engineId) {
@@ -5344,8 +5347,9 @@ async function exportProfile(p) {
       const body = await res.json().catch(() => ({}));
       throw new Error(body.error || res.statusText);
     }
-    await saveBlob(await res.blob(), voiceFileName(p.name, 'lvvoice.zip'));
-    toast(t("ui.voice_exported"));
+    if (await saveBlob(await res.blob(), voiceFileName(p.name, 'lvvoice.zip'))) {
+      toast(t("ui.voice_exported"));
+    }
   } catch (e) {
     toast((t("ui.export_failed")) + e.message, true);
   }
@@ -5500,7 +5504,12 @@ $('exportOk').onclick = async () => {
     }
     const blob = await res.blob();
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    await saveBlob(blob, `voices-${stamp}.lvvoices.zip`);
+    // A dismissed save panel is not an export: leave the dialog open so
+    // the user can try again.
+    if (!(await saveBlob(blob, `voices-${stamp}.lvvoices.zip`))) {
+      btn.disabled = false;
+      return;
+    }
     closeExportDialog();
     toast(t("ui.voices_exported"));
   } catch (e) {
@@ -11060,7 +11069,7 @@ $('lanToggle').onchange = async () => {
   if (!res.ok) {
     $('lanToggle').checked = !enabled;
     $('lanHint').textContent = (t("ui.operation_failed")) +
-      body.error || res.statusText;
+      (body.error || res.statusText);
     return;
   }
   $('lanPanel').hidden = !enabled;
@@ -11078,13 +11087,13 @@ $('pairBtn').onclick = async () => {
   const res = await apiFetch('/api/pair/start', { method: 'POST' });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    $('pairInfo').textContent = (t("ui.failed")) + body.error || res.statusText;
+    $('pairInfo').textContent = (t("ui.failed")) + (body.error || res.statusText);
     return;
   }
   $('qr').innerHTML = body.qr_svg;
   $('qr').hidden = false;
   $('pairInfo').textContent = `${t("ui.pairing_code")} ${body.code}`;
-  $('pairHint').textContent = en
+  $('pairHint').textContent = lang === 'en'
     ? 'Scan the code with your phone to open the https link. The first visit warns about an untrusted certificate; choose "Advanced → Proceed" to allow microphone access (cert fingerprint '
       + (body.fingerprint ? body.fingerprint.slice(0, 17) + '…' : '') + '). Valid for 5 minutes.'
     : '手机扫码即可打开 https 链接；首次访问会提示证书不受信任，请选择「高级 → 继续前往」以允许使用麦克风（证书指纹 '

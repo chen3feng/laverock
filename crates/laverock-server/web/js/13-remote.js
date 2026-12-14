@@ -113,7 +113,7 @@ $('lanToggle').onchange = async () => {
   if (!res.ok) {
     $('lanToggle').checked = !enabled;
     $('lanHint').textContent = (t("ui.operation_failed")) +
-      body.error || res.statusText;
+      (body.error || res.statusText);
     return;
   }
   $('lanPanel').hidden = !enabled;
@@ -131,13 +131,13 @@ $('pairBtn').onclick = async () => {
   const res = await apiFetch('/api/pair/start', { method: 'POST' });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    $('pairInfo').textContent = (t("ui.failed")) + body.error || res.statusText;
+    $('pairInfo').textContent = (t("ui.failed")) + (body.error || res.statusText);
     return;
   }
   $('qr').innerHTML = body.qr_svg;
   $('qr').hidden = false;
   $('pairInfo').textContent = `${t("ui.pairing_code")} ${body.code}`;
-  $('pairHint').textContent = en
+  $('pairHint').textContent = lang === 'en'
     ? 'Scan the code with your phone to open the https link. The first visit warns about an untrusted certificate; choose "Advanced → Proceed" to allow microphone access (cert fingerprint '
       + (body.fingerprint ? body.fingerprint.slice(0, 17) + '…' : '') + '). Valid for 5 minutes.'
     : '手机扫码即可打开 https 链接；首次访问会提示证书不受信任，请选择「高级 → 继续前往」以允许使用麦克风（证书指纹 '
