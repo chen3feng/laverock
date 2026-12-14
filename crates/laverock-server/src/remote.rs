@@ -11,8 +11,13 @@
 
 use laverock_core::i18n;
 
+#[cfg(windows)]
+use laverock_core::hide_console;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::process::Command;
 use std::{
     fs,
     io::ErrorKind,
@@ -299,11 +304,15 @@ fn ensure_cert(dir: &Path, ip: IpAddr) -> Result<(Vec<u8>, Vec<u8>, String), Str
         .map(|s| s.trim() == ip.to_string())
         .unwrap_or(false);
     if same_ip && cert_path.is_file() && key_path.is_file() {
-        if let Ok(cert) = fs::read(&cert_path) {
-            if let Ok(key) = fs::read(&key_path) {
+        if let (Ok(cert), Ok(key)) = (fs::read(&cert_path), fs::read(&key_path)) {
+            // Existence is not enough: a half-written or corrupted pair
+            // would make every later TLS start fail until the user finds
+            // and deletes the files.
+            if cert_is_usable(&cert, &key, ip) {
                 let fingerprint = fingerprint_pem(&cert);
                 return Ok((cert, key, fingerprint));
             }
+            tracing::warn!("stored LAN certificate is unusable; regenerating it");
         }
     }
 
@@ -320,16 +329,123 @@ fn ensure_cert(dir: &Path, ip: IpAddr) -> Result<(Vec<u8>, Vec<u8>, String), Str
     let key_pem = key_pair.serialize_pem().into_bytes();
     let fingerprint = fingerprint_der(cert.der());
 
-    fs::write(&cert_path, &cert_pem).map_err(|e| e.to_string())?;
-    fs::write(&key_path, &key_pem).map_err(|e| e.to_string())?;
-    fs::write(&ip_path, ip.to_string()).map_err(|e| e.to_string())?;
+    // Temporary file + rename: a crash mid-write must not leave a pair
+    // that later looks present but fails to load. The key goes first so
+    // the pair is never newer than the certificate pointing at it … and
+    // `ip.txt` last, since its match is what marks the pair as current.
+    write_atomic(&key_path, &key_pem)?;
+    restrict_key_permissions(&key_path);
+    write_atomic(&cert_path, &cert_pem)?;
+    write_atomic(&ip_path, ip.to_string().as_bytes())?;
+
+    Ok((cert_pem, key_pem, fingerprint))
+}
+
+/// Whether a stored PEM pair can still serve TLS for `ip`: the certificate
+/// parses, its SAN covers the address, and the private key belongs to it.
+fn cert_is_usable(cert_pem: &[u8], key_pem: &[u8], ip: IpAddr) -> bool {
+    let Some(cert_der) = pem_der(cert_pem, "CERTIFICATE") else {
+        return false;
+    };
+    let Ok((rest, cert)) = x509_parser::parse_x509_certificate(&cert_der) else {
+        return false;
+    };
+    if !rest.is_empty() {
+        return false;
+    }
+    let ip_bytes = match ip {
+        IpAddr::V4(v4) => v4.octets().to_vec(),
+        IpAddr::V6(v6) => v6.octets().to_vec(),
+    };
+    let covers_ip = cert
+        .subject_alternative_name()
+        .ok()
+        .flatten()
+        .is_some_and(|san| {
+            san.value.general_names.iter().any(|name| {
+                matches!(name, x509_parser::extensions::GeneralName::IPAddress(bytes) if *bytes == ip_bytes)
+            })
+        });
+    if !covers_ip {
+        return false;
+    }
+
+    let Some((label, key_der)) = pem_key(key_pem) else {
+        return false;
+    };
+    let key = match label {
+        "PRIVATE KEY" => rustls::pki_types::PrivateKeyDer::Pkcs8(key_der.into()),
+        "RSA PRIVATE KEY" => rustls::pki_types::PrivateKeyDer::Pkcs1(key_der.into()),
+        "EC PRIVATE KEY" => rustls::pki_types::PrivateKeyDer::Sec1(key_der.into()),
+        _ => return false,
+    };
+    let Ok(signing_key) = rustls::crypto::ring::sign::any_supported_type(&key) else {
+        return false;
+    };
+    signing_key
+        .public_key()
+        .is_some_and(|spki| spki.as_ref() == cert.tbs_certificate.subject_pki.raw)
+}
+
+/// Decoded body of the first PEM block with `label`.
+fn pem_der(pem: &[u8], label: &str) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(pem).ok()?;
+    let begin = format!("-----BEGIN {label}-----");
+    let end = format!("-----END {label}-----");
+    let start = text.find(&begin)? + begin.len();
+    let stop = text[start..].find(&end)? + start;
+    base64_decode(&text[start..stop])
+}
+
+/// The first private-key PEM block, with its label.
+fn pem_key(pem: &[u8]) -> Option<(&'static str, Vec<u8>)> {
+    ["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"]
+        .into_iter()
+        .find_map(|label| pem_der(pem, label).map(|der| (label, der)))
+}
+
+/// Write through a sibling temporary file so readers (and a crash) never
+/// see a partially written file at `path`.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".tmp-{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+/// Keep the private key readable by its owner only.
+fn restrict_key_permissions(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
     }
-
-    Ok((cert_pem, key_pem, fingerprint))
+    #[cfg(windows)]
+    {
+        // The default ACL on a user profile is already owner-only, but the
+        // certificate directory may sit under a workspace shared with
+        // others. Inheritance is removed and only the owner keeps access
+        // (full, so a later regeneration can replace the file).
+        let Ok(user) = std::env::var("USERNAME") else {
+            return;
+        };
+        if user.is_empty() {
+            return;
+        }
+        let mut cmd = Command::new("icacls");
+        cmd.arg(path)
+            .arg("/inheritance:r")
+            .arg("/grant:r")
+            .arg(format!("{user}:F"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        hide_console(&mut cmd);
+        let _ = cmd.status();
+    }
 }
 
 fn fingerprint_for(dir: &Path, ip: IpAddr) -> Option<String> {
@@ -482,4 +598,81 @@ fn save(path: &Path, config: &RemoteConfig) -> std::io::Result<()> {
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
     }
     fs::rename(tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cert_is_usable, ensure_cert};
+    use std::net::IpAddr;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "laverock-cert-{name}-{}-{}",
+            std::process::id(),
+            super::now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_valid_certificate_is_reused_for_the_same_ip() {
+        let dir = temp_dir("reuse");
+        let ip: IpAddr = "192.168.1.20".parse().unwrap();
+        let (cert, key, _) = ensure_cert(&dir, ip).unwrap();
+        assert!(cert_is_usable(&cert, &key, ip));
+
+        // A second call hands the stored pair back instead of regenerating.
+        let (cert2, key2, _) = ensure_cert(&dir, ip).unwrap();
+        assert_eq!(cert, cert2);
+        assert_eq!(key, key2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_truncated_certificate_or_key_is_regenerated() {
+        let dir = temp_dir("truncated");
+        let ip: IpAddr = "192.168.1.20".parse().unwrap();
+        let (cert, key, _) = ensure_cert(&dir, ip).unwrap();
+
+        std::fs::write(dir.join("cert.pem"), &cert[..cert.len() / 2]).unwrap();
+        let (fresh, fresh_key, _) = ensure_cert(&dir, ip).unwrap();
+        assert_ne!(fresh, cert);
+        assert!(cert_is_usable(&fresh, &fresh_key, ip));
+        assert!(dir.join("cert.pem").is_file() && dir.join("key.pem").is_file());
+
+        std::fs::write(dir.join("key.pem"), &key[..key.len() / 3]).unwrap();
+        let (_, recovered_key, _) = ensure_cert(&dir, ip).unwrap();
+        let cert_now = std::fs::read(dir.join("cert.pem")).unwrap();
+        assert!(cert_is_usable(&cert_now, &recovered_key, ip));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_certificate_for_another_address_is_not_usable() {
+        let dir = temp_dir("other-ip");
+        let ip: IpAddr = "192.168.1.20".parse().unwrap();
+        let (cert, key, _) = ensure_cert(&dir, ip).unwrap();
+        assert!(!cert_is_usable(
+            &cert,
+            &key,
+            "192.168.1.21".parse().unwrap()
+        ));
+        // IPv6 addresses are encoded differently in the SAN.
+        assert!(!cert_is_usable(&cert, &key, "::1".parse().unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_key_from_another_certificate_is_not_usable() {
+        let dir_a = temp_dir("key-a");
+        let dir_b = temp_dir("key-b");
+        let ip: IpAddr = "192.168.1.20".parse().unwrap();
+        let (cert, _, _) = ensure_cert(&dir_a, ip).unwrap();
+        let (_, other_key, _) = ensure_cert(&dir_b, ip).unwrap();
+        assert!(!cert_is_usable(&cert, &other_key, ip));
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+    }
 }

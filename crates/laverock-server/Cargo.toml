@@ -20,6 +20,8 @@ getrandom = "0.3"
 axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = "0.14"
+# Inspecting the stored self-signed LAN certificate before reusing it.
+x509-parser = "0.18"
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde.workspace = true
