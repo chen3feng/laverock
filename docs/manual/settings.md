@@ -88,8 +88,8 @@ memory pressure.
 The **About** card shows the version and license. On desktop:
 
 - **Update channel** — **Include pre-releases** (alpha/beta) or **Stable
-  releases only**. While the project is in alpha, pre-release is the useful
-  channel; there is no stable manifest until the first stable release.
+  releases only**. The stable channel only moves when a stable release is
+  published; pre-release also offers alpha and beta builds.
 - **Check for updates** reports whether a newer build exists.
 - **Download and install** downloads the update and restarts the app. A
   browser build shows a link to the releases page instead.

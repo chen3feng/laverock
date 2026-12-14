@@ -237,9 +237,9 @@ https://github.com/chen3feng/laverock/releases/download/updater/latest.json
 
 A stable release also refreshes `latest-stable.json` on that release;
 pre-releases leave it alone. The app's **Settings → About → Update
-channel** selects which manifest it reads. While the project is in alpha,
-keep the channel on pre-release — there is no stable manifest until the
-first stable release ships.
+channel** selects which manifest it reads. The stable channel only moves
+when a stable release is published; choose pre-release to also receive
+alpha and beta builds.
 
 The signing key is a minisign keypair. Generate one with
 

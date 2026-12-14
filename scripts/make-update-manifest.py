@@ -13,7 +13,7 @@ same manifest), so users who disabled pre-release updates keep a manifest
 that never points at an alpha.
 
   python3 scripts/make-update-manifest.py \
-      --artifacts artifacts --version 0.3.0-alpha --tag v0.3-alpha \
+      --artifacts artifacts --version 0.3.0 --tag v0.3.0 \
       --repo chen3feng/laverock --output latest.json
 
 """
@@ -57,8 +57,8 @@ def release_url(repo: str, tag: str, artifact: Path) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifacts", type=Path, required=True)
-    parser.add_argument("--version", required=True, help="semver, e.g. 0.3.0-alpha")
-    parser.add_argument("--tag", required=True, help="release tag, e.g. v0.3-alpha")
+    parser.add_argument("--version", required=True, help="semver, e.g. 0.3.0")
+    parser.add_argument("--tag", required=True, help="release tag, e.g. v0.3.0")
     parser.add_argument("--repo", required=True, help="owner/repo")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--notes", default="", help="release notes shown by the updater")

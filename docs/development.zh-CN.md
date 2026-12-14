@@ -207,8 +207,8 @@ https://github.com/chen3feng/laverock/releases/download/updater/latest.json
 ```
 
 正式版发布会同时刷新该 release 上的 `latest-stable.json`；预发布版不会动它。
-应用「设置 → 关于 → 更新通道」决定读取哪个清单。项目还在 alpha 阶段时保持
-「包含预发布版本」即可——在第一个正式版发布前，稳定清单并不存在。
+应用「设置 → 关于 → 更新通道」决定读取哪个清单。稳定通道只在发布正式版时前进；
+选择「包含预发布版本」还会收到 alpha 与 beta 构建。
 
 签名密钥是 minisign 密钥对。生成方式：
 
