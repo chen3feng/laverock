@@ -372,8 +372,9 @@ async function exportProfile(p) {
       const body = await res.json().catch(() => ({}));
       throw new Error(body.error || res.statusText);
     }
-    await saveBlob(await res.blob(), voiceFileName(p.name, 'lvvoice.zip'));
-    toast(t("ui.voice_exported"));
+    if (await saveBlob(await res.blob(), voiceFileName(p.name, 'lvvoice.zip'))) {
+      toast(t("ui.voice_exported"));
+    }
   } catch (e) {
     toast((t("ui.export_failed")) + e.message, true);
   }

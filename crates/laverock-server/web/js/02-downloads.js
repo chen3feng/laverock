@@ -6,6 +6,8 @@
 // 2. anchor download: desktop WKWebView forwards it to the native
 //    download hook (which shows the same kind of panel), plain browsers
 //    use their download directory with the suggested name.
+// Returns whether a file was saved: `false` when the user dismissed the
+// save panel, so callers do not report an export that never happened.
 async function saveBlob(blob, suggestedName) {
   if (window.showSaveFilePicker) {
     try {
@@ -19,9 +21,9 @@ async function saveBlob(blob, suggestedName) {
       const writable = await handle.createWritable();
       await writable.write(blob);
       await writable.close();
-      return;
+      return true;
     } catch (e) {
-      if (e && e.name === 'AbortError') return; // user cancelled the panel
+      if (e && e.name === 'AbortError') return false; // user cancelled the panel
       // fall through to the anchor path on any other failure
     }
   }
@@ -33,6 +35,7 @@ async function saveBlob(blob, suggestedName) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
+  return true;
 }
 
 function audioFileName(ext, engineId) {
