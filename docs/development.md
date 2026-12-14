@@ -10,6 +10,7 @@ use the app, the [README](../README.md) is enough.
 - Rust stable (edition 2021) and Cargo.
 - Linux only: the Tauri webview dependencies — `libwebkit2gtk-4.1-dev`,
   `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `libgtk-3-dev`.
+  Building the AppImage/deb installers also needs `libfuse2` and `file`.
 - A C++ toolchain and CMake are not needed for the app. Only a source build
   of the MOSS-TTS runtime on a platform without a prebuilt package
   (`MOSS_RUNTIME_BUILD=1`) needs them.
@@ -223,8 +224,8 @@ node scripts/check-web-audio.mjs  # one clip plays at a time in the UI
 CI runs those on macOS, Linux and Windows, then starts the server on Ubuntu
 with the small ZipVoice model plus SenseVoice and exercises it with
 `scripts/smoke-test.sh`, `scripts/e2e-test.sh` and the Playwright UI test.
-Pushing a `v*` tag (or dispatching the Release workflow) builds the macOS
-and Windows installers and attaches them to the release.
+Pushing a `v*` tag (or dispatching the Release workflow) builds the macOS,
+Windows and Linux installers and attaches them to the release.
 
 The desktop app updates itself through the Tauri updater plugin. The
 workflow signs the updater artifacts and writes `latest.json`, then

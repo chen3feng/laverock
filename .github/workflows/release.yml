@@ -39,6 +39,14 @@ jobs:
             triple: x86_64-pc-windows-msvc
             bundles: nsis
             ext: ".exe"
+          # 22.04 keeps the binaries usable on older glibc than the
+          # ubuntu-latest image provides. The AppImage tarball is the
+          # updater artifact for Linux.
+          - name: linux-x64
+            os: ubuntu-22.04
+            triple: x86_64-unknown-linux-gnu
+            bundles: appimage,deb
+            ext: ""
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -50,6 +58,16 @@ jobs:
           targets: ${{ matrix.triple }}
 
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+
+      # Tauri prerequisites on the Linux runner. libfuse2 lets the
+      # AppImage bundler run appimagetool when FUSE is available; the
+      # rest are the webview and packaging toolchain.
+      - name: Linux webview deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev \
+            librsvg2-dev patchelf libgtk-3-dev libfuse2 file
 
       # The server is shipped as a Tauri sidecar, so it must be built for the
       # same target and placed where the bundler expects it.
@@ -92,6 +110,10 @@ jobs:
             target/${{ matrix.triple }}/release/bundle/macos/*.app.tar.gz.sig
             target/${{ matrix.triple }}/release/bundle/nsis/*.exe
             target/${{ matrix.triple }}/release/bundle/nsis/*.exe.sig
+            target/${{ matrix.triple }}/release/bundle/appimage/*.AppImage
+            target/${{ matrix.triple }}/release/bundle/appimage/*.AppImage.tar.gz
+            target/${{ matrix.triple }}/release/bundle/appimage/*.AppImage.tar.gz.sig
+            target/${{ matrix.triple }}/release/bundle/deb/*.deb
 
   release:
     name: publish
@@ -158,9 +180,13 @@ jobs:
             |---|---|
             | macOS (Apple Silicon) | `Laverock_*_aarch64.dmg` |
             | Windows 64-bit | `Laverock_*_x64-setup.exe` |
+            | Linux 64-bit | `Laverock_*_amd64.AppImage`、`*_amd64.deb` |
 
             - macOS 应用未做公证，首次打开请右键 → 打开；麦克风权限在首次录音时询问。
             - Windows 安装包未签名，SmartScreen 可能提示，选择"更多信息 → 仍要运行"。
+            - Linux 的 AppImage 需要系统安装 FUSE；若不便安装，可用
+              `./Laverock_*_amd64.AppImage --appimage-extract-and-run` 运行。
+              AppImage 内置自动更新，deb 包需手动下载新版本。
 
             ### 首次使用需要下载模型
 
@@ -174,7 +200,8 @@ jobs:
             ```
 
             macOS 默认读取 `~/Library/Application Support/sh.laverock.desktop/models`；
-            Windows 默认读取 `%APPDATA%\sh.laverock.desktop\models`。
+            Windows 默认读取 `%APPDATA%\sh.laverock.desktop\models`；
+            Linux 默认读取 `~/.local/share/sh.laverock.desktop/models`。
             也可以设置 `LAVEROCK_MODELS_DIR` 指向模型目录后启动应用。
 
             ### 功能
