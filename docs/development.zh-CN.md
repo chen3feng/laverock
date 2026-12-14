@@ -10,6 +10,7 @@
 - Rust stable（edition 2021）与 Cargo。
 - 仅 Linux：Tauri 的 WebView 依赖 —— `libwebkit2gtk-4.1-dev`、
   `libappindicator3-dev`、`librsvg2-dev`、`patchelf`、`libgtk-3-dev`。
+  构建 AppImage/deb 安装包还需要 `libfuse2` 与 `file`。
 - 应用本身不需要 C++ 工具链与 CMake。只有给未发布预编译包的平台
   现场编译 MOSS-TTS 运行时（`MOSS_RUNTIME_BUILD=1`）时才需要。
 
@@ -196,7 +197,7 @@ node scripts/check-web-audio.mjs  # 界面同一时间只播放一段音频
 CI 会在 macOS、Linux、Windows 上运行以上检查，然后在 Ubuntu 上用较小的 ZipVoice
 模型与 SenseVoice 启动服务端，执行 `scripts/smoke-test.sh`、
 `scripts/e2e-test.sh` 和 Playwright 界面测试。推送 `v*` 标签（或手动触发 Release
-workflow）会构建 macOS 与 Windows 安装包并附加到 release。
+workflow）会构建 macOS、Windows 与 Linux 安装包并附加到 release。
 
 桌面端通过 Tauri updater 插件自动更新。Release workflow 会签名 updater 产物并生成
 `latest.json`，然后上传到一个固定 release，保证检查地址不变：

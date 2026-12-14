@@ -60,7 +60,7 @@ use Metal on Apple Silicon or CUDA on NVIDIA GPUs when available.
 
 1. Download the installer for your platform from the
    [releases page](https://github.com/chen3feng/laverock/releases) — macOS
-   is Apple Silicon only.
+   is Apple Silicon only, and Linux ships as an AppImage and a `.deb`.
 2. Open Laverock and pick a model on the **Models** page. ZipVoice (~160 MB)
    is the smallest and fastest on CPU; Kokoro (~135 MB) is the lightest way
    to try preset voices. The packages ship without weights, so this is the

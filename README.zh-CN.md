@@ -43,7 +43,7 @@
 ## 快速开始
 
 1. 从 [releases 页面](https://github.com/chen3feng/laverock/releases) 下载对应
-   平台的安装包——macOS 仅支持 Apple Silicon。
+   平台的安装包——macOS 仅支持 Apple Silicon；Linux 提供 AppImage 与 `.deb`。
 2. 打开 Laverock，在 **模型** 页选择一个模型。ZipVoice（约 160 MB）体积最小、
    CPU 上最快；Kokoro（约 135 MB）是体验预置音色最轻量的选择。安装包不含模型
    权重，这是唯一需要下载的内容。
