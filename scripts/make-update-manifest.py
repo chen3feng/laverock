@@ -71,10 +71,11 @@ def main() -> None:
     # The macOS updater bundle is the .app tarball. On Windows the NSIS
     # installer itself is the updater artifact; Tauri signs it in place as
     # `<installer>.exe.sig` (older versions wrapped it in a .nsis.zip).
-    # On Linux the updater artifact is the AppImage tarball.
+    # On Linux Tauri 2.12 signs the AppImage in place as
+    # `<AppImage>.sig`; the v2 updater installs the AppImage directly.
     macos = find_one(root, "*.app.tar.gz")
     windows = find_one(root, "*-setup.exe")
-    linux = find_one(root, "*.AppImage.tar.gz")
+    linux = find_one(root, "*.AppImage")
 
     manifest = {
         "version": args.version,

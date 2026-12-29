@@ -40,8 +40,8 @@ jobs:
             bundles: nsis
             ext: ".exe"
           # 22.04 keeps the binaries usable on older glibc than the
-          # ubuntu-latest image provides. The AppImage tarball is the
-          # updater artifact for Linux.
+          # ubuntu-latest image provides. Tauri 2.12 signs the AppImage
+          # in place and the updater installs that file directly.
           - name: linux-x64
             os: ubuntu-22.04
             triple: x86_64-unknown-linux-gnu
@@ -111,8 +111,7 @@ jobs:
             target/${{ matrix.triple }}/release/bundle/nsis/*.exe
             target/${{ matrix.triple }}/release/bundle/nsis/*.exe.sig
             target/${{ matrix.triple }}/release/bundle/appimage/*.AppImage
-            target/${{ matrix.triple }}/release/bundle/appimage/*.AppImage.tar.gz
-            target/${{ matrix.triple }}/release/bundle/appimage/*.AppImage.tar.gz.sig
+            target/${{ matrix.triple }}/release/bundle/appimage/*.AppImage.sig
             target/${{ matrix.triple }}/release/bundle/deb/*.deb
 
   release:
