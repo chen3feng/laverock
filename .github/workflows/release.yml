@@ -172,7 +172,7 @@ jobs:
             artifacts/**/*
             latest.json
           body: |
-            **Laverock ${{ env.RELEASE_TAG }}** — 本地优先的 AI 语音工作室（alpha）。
+            **Laverock ${{ env.RELEASE_TAG }}** — 本地优先的 AI 语音工作室。
 
             ### 安装
 
